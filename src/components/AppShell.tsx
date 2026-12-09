@@ -16,14 +16,16 @@ import {
   Wrench,
   Zap,
 } from 'lucide-react';
+import type { V3ServiceStatusData } from '../api/geminiV3';
 import type { AppearanceState, DensityMode, SurfaceMode, ThemeMode } from '../hooks/useAppearance';
 import type { QueueState } from '../hooks/useQueueSummary';
 import type { V2StatusState } from '../hooks/useV2Status';
 import { LANG_OPTIONS, t, type LangCode } from '../i18n/translations';
 
-export type PortalVersion = 'v1' | 'v2';
+export type PortalVersion = 'v1' | 'v2' | 'v3';
 export type NavView = 'redeem' | 'batch' | 'check' | 'tools' | 'guide';
 export type V2NavView = 'v2-workspace' | 'v2-replace' | 'v2-guide';
+export type V3NavView = 'v3-workspace' | 'v3-replace' | 'v3-guide';
 
 export const BUY_CDK_URL =
   'https://belanjadigital.web.id/product/cmx8o1ikg022uo5t6mujf8c1o';
@@ -35,6 +37,8 @@ interface AppShellProps {
   onSelectView: (view: NavView) => void;
   v2View: V2NavView;
   onSelectV2View: (view: V2NavView) => void;
+  v3View: V3NavView;
+  onSelectV3View: (view: V3NavView) => void;
   activeTaskCount: number;
   lang: LangCode;
   onSelectLang: (lang: LangCode) => void;
@@ -46,6 +50,8 @@ interface AppShellProps {
   onRefreshQueue: () => void;
   v2Status: V2StatusState;
   onRefreshV2Status: () => void;
+  v3Status: V3ServiceStatusData | null;
+  onRefreshV3Status: () => void;
   children: ReactNode;
 }
 
@@ -56,6 +62,8 @@ export function AppShell({
   onSelectView,
   v2View,
   onSelectV2View,
+  v3View,
+  onSelectV3View,
   activeTaskCount,
   lang,
   onSelectLang,
@@ -67,6 +75,8 @@ export function AppShell({
   onRefreshQueue,
   v2Status,
   onRefreshV2Status,
+  v3Status,
+  onRefreshV3Status,
   children,
 }: AppShellProps) {
   const [railOpen, setRailOpen] = useState(true);
@@ -95,6 +105,12 @@ export function AppShell({
     { id: 'v2-workspace', label: t(lang, 'v2_nav_workspace'), icon: <Zap size={20} /> },
     { id: 'v2-replace', label: t(lang, 'v2_nav_replace'), icon: <RefreshCw size={20} /> },
     { id: 'v2-guide', label: t(lang, 'v2_nav_guide'), icon: <BookOpen size={20} /> },
+  ];
+
+  const v3NavItems: Array<{ id: V3NavView; label: string; icon: ReactNode }> = [
+    { id: 'v3-workspace', label: t(lang, 'v3_nav_workspace'), icon: <Zap size={20} /> },
+    { id: 'v3-replace', label: t(lang, 'v3_nav_replace'), icon: <RefreshCw size={20} /> },
+    { id: 'v3-guide', label: t(lang, 'v3_nav_guide'), icon: <BookOpen size={20} /> },
   ];
 
   const currentLangObj = LANG_OPTIONS.find((item) => item.code === lang) || LANG_OPTIONS[0];
@@ -127,22 +143,30 @@ export function AppShell({
     'v2-guide': t(lang, 'v2_hero_guide_sub'),
   };
 
+  const v3HeroTitleMap: Record<V3NavView, string> = {
+    'v3-workspace': t(lang, 'v3_hero_workspace_title'),
+    'v3-replace': t(lang, 'v3_hero_replace_title'),
+    'v3-guide': t(lang, 'v3_hero_guide_title'),
+  };
+
+  const v3HeroSubMap: Record<V3NavView, string> = {
+    'v3-workspace': t(lang, 'v3_hero_workspace_sub'),
+    'v3-replace': t(lang, 'v3_hero_replace_sub'),
+    'v3-guide': t(lang, 'v3_hero_guide_sub'),
+  };
+
   const renderVersionSwitch = () => (
     <div className="version-switch" role="group" aria-label="Portal Version">
-      <button
-        type="button"
-        aria-pressed={version === 'v1'}
-        onClick={() => onSelectVersion('v1')}
-      >
-        V1
-      </button>
-      <button
-        type="button"
-        aria-pressed={version === 'v2'}
-        onClick={() => onSelectVersion('v2')}
-      >
-        V2
-      </button>
+      {(['v1', 'v2', 'v3'] as const).map((ver) => (
+        <button
+          key={ver}
+          type="button"
+          aria-pressed={version === ver}
+          onClick={() => onSelectVersion(ver)}
+        >
+          {ver.toUpperCase()}
+        </button>
+      ))}
     </div>
   );
 
@@ -191,7 +215,7 @@ export function AppShell({
             </button>
           )}
         </div>
-      ) : (
+      ) : version === 'v2' ? (
         <div
           className={`queue-pill ${!v2Status.operational ? 'is-offline' : ''}`}
           title="GET Gemini V2 Live Queue"
@@ -209,6 +233,31 @@ export function AppShell({
           <button
             type="button"
             onClick={onRefreshV2Status}
+            title={t(lang, 'refresh_now')}
+            aria-label={t(lang, 'refresh_now')}
+            style={{ display: 'inline-grid', placeItems: 'center' }}
+          >
+            <RefreshCw size={13} />
+          </button>
+        </div>
+      ) : (
+        <div
+          className={`queue-pill ${v3Status && !v3Status.online ? 'is-offline' : !v3Status ? 'is-idle' : ''}`}
+          title="Gemini Subscribe V3 Live Queue"
+        >
+          <span className="queue-pill__dot" />
+          <span>
+            <strong>{v3Status ? v3Status.global_queued.toLocaleString() : '—'}</strong>{' '}
+            {!mobile && t(lang, 'queue_queued')}
+          </span>
+          <span>·</span>
+          <span>
+            <strong>{v3Status ? v3Status.global_processing.toLocaleString() : '—'}</strong>{' '}
+            {!mobile && t(lang, 'queue_subscribing')}
+          </span>
+          <button
+            type="button"
+            onClick={onRefreshV3Status}
             title={t(lang, 'refresh_now')}
             aria-label={t(lang, 'refresh_now')}
             style={{ display: 'inline-grid', placeItems: 'center' }}
@@ -333,6 +382,20 @@ export function AppShell({
     </div>
   );
 
+  const pageTitle =
+    version === 'v1'
+      ? heroTitleMap[view]
+      : version === 'v2'
+      ? v2HeroTitleMap[v2View]
+      : v3HeroTitleMap[v3View];
+
+  const pageSubtitle =
+    version === 'v1'
+      ? heroSubMap[view]
+      : version === 'v2'
+      ? v2HeroSubMap[v2View]
+      : v3HeroSubMap[v3View];
+
   return (
     <div className="app">
       <div className={`frame ${railOpen ? 'is-rail-open' : ''}`}>
@@ -340,7 +403,7 @@ export function AppShell({
         <header className="top">
           <div className="top__brand">
             <Sparkles size={16} />
-            <span>{version === 'v1' ? 'G3M' : 'PX3'}</span>
+            <span>{version === 'v1' ? 'G3M' : version === 'v2' ? 'PX3' : 'V3'}</span>
           </div>
           {renderToolsBar(true)}
         </header>
@@ -353,9 +416,19 @@ export function AppShell({
                 <Sparkles size={18} />
               </div>
               <div className="rail__brand-text">
-                <span>{version === 'v1' ? t(lang, 'brand_name') : 'GET GEMINI V2'}</span>
+                <span>
+                  {version === 'v1'
+                    ? t(lang, 'brand_name')
+                    : version === 'v2'
+                    ? 'GET GEMINI V2'
+                    : 'GEMINI V3'}
+                </span>
                 <span className="rail__sub">
-                  {version === 'v1' ? t(lang, 'brand_sub') : 'PX3 · Xiaomi Portal'}
+                  {version === 'v1'
+                    ? t(lang, 'brand_sub')
+                    : version === 'v2'
+                    ? 'PX3 · Xiaomi Portal'
+                    : 'Subscribe · 1Free API'}
                 </span>
               </div>
             </div>
@@ -379,7 +452,8 @@ export function AppShell({
                       {item.badge ? <span className="rail__count">{item.badge}</span> : null}
                     </button>
                   ))
-                : v2NavItems.map((item) => (
+                : version === 'v2'
+                ? v2NavItems.map((item) => (
                     <button
                       key={item.id}
                       type="button"
@@ -391,13 +465,30 @@ export function AppShell({
                       <span className="rail__icon">{item.icon}</span>
                       <span className="rail__label">{item.label}</span>
                     </button>
+                  ))
+                : v3NavItems.map((item) => (
+                    <button
+                      key={item.id}
+                      type="button"
+                      className="rail__item"
+                      aria-current={v3View === item.id ? 'page' : undefined}
+                      onClick={() => onSelectV3View(item.id)}
+                      title={!railOpen ? item.label : undefined}
+                    >
+                      <span className="rail__icon">{item.icon}</span>
+                      <span className="rail__label">{item.label}</span>
+                    </button>
                   ))}
             </nav>
 
             <div className="rail__foot">
-              <div className="rail__foot-badge">{version === 'v1' ? 'V1' : 'V2'}</div>
+              <div className="rail__foot-badge">{version.toUpperCase()}</div>
               <span className="rail__foot-text">
-                {version === 'v1' ? 'G3M · FULL' : 'PX3 · Xiaomi'}
+                {version === 'v1'
+                  ? 'G3M · FULL'
+                  : version === 'v2'
+                  ? 'PX3 · Xiaomi'
+                  : 'V3 · 1Free'}
               </span>
             </div>
           </div>
@@ -417,8 +508,8 @@ export function AppShell({
           <div className="content">
             <div className="phead-bar">
               <div className="phead">
-                <h1>{version === 'v1' ? heroTitleMap[view] : v2HeroTitleMap[v2View]}</h1>
-                <p>{version === 'v1' ? heroSubMap[view] : v2HeroSubMap[v2View]}</p>
+                <h1>{pageTitle}</h1>
+                <p>{pageSubtitle}</p>
               </div>
               {renderToolsBar(false)}
             </div>
@@ -428,7 +519,11 @@ export function AppShell({
             <footer className="app-footer">
               <span>{t(lang, 'footer_text')}</span>
               <span className="mono">
-                {version === 'v1' ? 'V1 · Gemini 3M' : 'V2 · GET Gemini PX3'}
+                {version === 'v1'
+                  ? 'V1 · Gemini 3M'
+                  : version === 'v2'
+                  ? 'V2 · GET Gemini PX3'
+                  : 'V3 · Gemini Subscribe'}
               </span>
             </footer>
           </div>
@@ -437,7 +532,7 @@ export function AppShell({
 
       {/* Mobile Floating Dark-Ink Bottom Tabbar */}
       <nav
-        className={`tabbar ${version === 'v2' ? 'is-v2' : ''}`}
+        className={`tabbar ${version !== 'v1' ? 'is-v2' : ''}`}
         aria-label="Mobile Navigation"
       >
         {version === 'v1'
@@ -456,13 +551,28 @@ export function AppShell({
                 </span>
               </button>
             ))
-          : v2NavItems.map((item) => (
+          : version === 'v2'
+          ? v2NavItems.map((item) => (
               <button
                 key={item.id}
                 type="button"
                 className="tabbar__btn"
                 aria-current={v2View === item.id ? 'page' : undefined}
                 onClick={() => onSelectV2View(item.id)}
+              >
+                {item.icon}
+                <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', maxWidth: '100%' }}>
+                  {item.label}
+                </span>
+              </button>
+            ))
+          : v3NavItems.map((item) => (
+              <button
+                key={item.id}
+                type="button"
+                className="tabbar__btn"
+                aria-current={v3View === item.id ? 'page' : undefined}
+                onClick={() => onSelectV3View(item.id)}
               >
                 {item.icon}
                 <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', maxWidth: '100%' }}>

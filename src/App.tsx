@@ -1,5 +1,11 @@
 import { useEffect, useState } from 'react';
-import { AppShell, type NavView, type PortalVersion, type V2NavView } from './components/AppShell';
+import {
+  AppShell,
+  type NavView,
+  type PortalVersion,
+  type V2NavView,
+  type V3NavView,
+} from './components/AppShell';
 import { BatchRedeemView } from './components/BatchRedeemView';
 import { CheckCdkView } from './components/CheckCdkView';
 import { GuideCard } from './components/GuideCard';
@@ -10,11 +16,15 @@ import { ToastStack } from './components/ToastStack';
 import { V2GuideView } from './components/v2/V2GuideView';
 import { V2ReplaceKeysView } from './components/v2/V2ReplaceKeysView';
 import { V2WorkspaceView } from './components/v2/V2WorkspaceView';
+import { V3GuideView } from './components/v3/V3GuideView';
+import { V3ReplaceKeysView } from './components/v3/V3ReplaceKeysView';
+import { V3WorkspaceView } from './components/v3/V3WorkspaceView';
 import { useAppearance } from './hooks/useAppearance';
 import { useQueueSummary } from './hooks/useQueueSummary';
 import { useToast } from './hooks/useToast';
 import { useTrackedOrders } from './hooks/useTrackedOrders';
 import { useV2Status } from './hooks/useV2Status';
+import { useV3Status } from './hooks/useV3Status';
 import { LANG_OPTIONS, type LangCode } from './i18n/translations';
 
 const LANG_STORAGE_KEY = 'g3m_portal_language';
@@ -35,10 +45,11 @@ function getInitialVersion(): PortalVersion {
   try {
     const params = new URLSearchParams(window.location.search);
     const paramV = params.get('v');
+    if (paramV === '3' || paramV === 'v3') return 'v3';
     if (paramV === '2' || paramV === 'v2') return 'v2';
     if (paramV === '1' || paramV === 'v1') return 'v1';
     const saved = localStorage.getItem(VERSION_STORAGE_KEY);
-    if (saved === 'v2') return 'v2';
+    if (saved === 'v2' || saved === 'v3') return saved;
   } catch {
     // ignore
   }
@@ -49,12 +60,21 @@ export function App() {
   const [version, setVersion] = useState<PortalVersion>(getInitialVersion);
   const [view, setView] = useState<NavView>('redeem');
   const [v2View, setV2View] = useState<V2NavView>('v2-workspace');
+  const [v3View, setV3View] = useState<V3NavView>('v3-workspace');
+
   const [v2FocusPayments, setV2FocusPayments] = useState(false);
   const [v2ActiveKey, setV2ActiveKey] = useState('');
   const [v2KeyUpdate, setV2KeyUpdate] = useState<{
     oldKey: string;
     newKey: string;
     quota: number;
+    nonce: number;
+  } | null>(null);
+
+  const [v3ActiveKey, setV3ActiveKey] = useState('');
+  const [v3KeyUpdate, setV3KeyUpdate] = useState<{
+    oldKey: string;
+    newKey: string;
     nonce: number;
   } | null>(null);
 
@@ -65,6 +85,7 @@ export function App() {
   const { orders, activeCount, isPolling, addOrders, removeOrder, clearCompleted, pollNow } =
     useTrackedOrders(lang);
   const { v2Status, refreshV2Status } = useV2Status(version === 'v2');
+  const { v3Status, loading: v3StatusLoading, refreshV3Status } = useV3Status(version === 'v3');
   const { toasts, pushToast } = useToast();
 
   useEffect(() => {
@@ -107,6 +128,8 @@ export function App() {
           setV2FocusPayments(false);
           setV2View(next);
         }}
+        v3View={v3View}
+        onSelectV3View={setV3View}
         activeTaskCount={activeCount}
         lang={lang}
         onSelectLang={setLang}
@@ -118,6 +141,8 @@ export function App() {
         onRefreshQueue={() => void refreshQueue()}
         v2Status={v2Status}
         onRefreshV2Status={() => void refreshV2Status()}
+        v3Status={v3Status}
+        onRefreshV3Status={() => void refreshV3Status()}
       >
         {version === 'v1' ? (
           <>
@@ -167,7 +192,7 @@ export function App() {
               </div>
             )}
           </>
-        ) : (
+        ) : version === 'v2' ? (
           <>
             {v2View === 'v2-workspace' && (
               <V2WorkspaceView
@@ -195,6 +220,38 @@ export function App() {
 
             {v2View === 'v2-guide' && (
               <V2GuideView lang={lang} focusPayments={v2FocusPayments} />
+            )}
+          </>
+        ) : (
+          <>
+            {v3View === 'v3-workspace' && (
+              <V3WorkspaceView
+                lang={lang}
+                status={v3Status}
+                externalKeyUpdate={v3KeyUpdate}
+                onActiveKeyChange={setV3ActiveKey}
+                onNotify={pushToast}
+              />
+            )}
+
+            {v3View === 'v3-replace' && (
+              <V3ReplaceKeysView
+                lang={lang}
+                seedKey={v3ActiveKey}
+                onReplacement={(oldKey, newKey) => {
+                  setV3KeyUpdate({ oldKey, newKey, nonce: Date.now() });
+                }}
+                onNotify={pushToast}
+              />
+            )}
+
+            {v3View === 'v3-guide' && (
+              <V3GuideView
+                lang={lang}
+                status={v3Status}
+                loading={v3StatusLoading}
+                onRefreshStatus={() => void refreshV3Status()}
+              />
             )}
           </>
         )}
