@@ -12,9 +12,11 @@ const v2Proxy = {
 export default defineConfig({
   plugins: [react()],
   server: {
+    allowedHosts: true,
     proxy: v2Proxy,
   },
   preview: {
+    allowedHosts: true,
     proxy: v2Proxy,
   },
 });
