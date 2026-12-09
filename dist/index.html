@@ -1,0 +1,37 @@
+<!doctype html>
+<html lang="id" data-theme="light">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+  <meta name="robots" content="noindex,nofollow" />
+  <meta name="referrer" content="no-referrer" />
+  <meta name="theme-color" content="#edf4f9" />
+  <title>Gemini 3 Months — CDK Activation Portal</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;600;700&family=Urbanist:wght@400;500;600;700&display=swap" rel="stylesheet" />
+  <script>
+    (function (d) {
+      d.classList.add('js');
+      var theme = 'light', p = null;
+      try { p = JSON.parse(localStorage.getItem('g3m_foundra_appearance') || 'null'); } catch (e) {}
+      if (p && p.v === 1) {
+        theme = p.theme === 'system'
+          ? (matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light')
+          : (p.theme === 'dark' ? 'dark' : 'light');
+        if (p.surface === 'glass') d.dataset.surface = 'glass';
+        if (p.density === 'compact') d.dataset.density = 'compact';
+      }
+      d.dataset.theme = theme;
+      var meta = document.querySelector('meta[name="theme-color"]');
+      if (meta && theme === 'dark') meta.setAttribute('content', '#0b0d0f');
+    })(document.documentElement);
+  </script>
+  <script type="module" crossorigin src="/assets/index-DgOeUo41.js"></script>
+  <link rel="stylesheet" crossorigin href="/assets/index-Br083bee.css">
+</head>
+<body>
+  <a class="skip" href="#main">Skip to content</a>
+  <div id="root"></div>
+</body>
+</html>

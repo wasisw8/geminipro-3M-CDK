@@ -1,0 +1,20 @@
+import { defineConfig } from 'vite';
+import react from '@vitejs/plugin-react';
+
+const v2Proxy = {
+  '/api-v2': {
+    target: 'https://get-gemini.lemonycoconut.chatgpt.site',
+    changeOrigin: true,
+    rewrite: (path: string) => path.replace(/^\/api-v2/, '/api'),
+  },
+};
+
+export default defineConfig({
+  plugins: [react()],
+  server: {
+    proxy: v2Proxy,
+  },
+  preview: {
+    proxy: v2Proxy,
+  },
+});
