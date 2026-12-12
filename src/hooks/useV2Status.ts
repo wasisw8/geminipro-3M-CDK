@@ -23,9 +23,10 @@ export function useV2Status(enabled: boolean) {
     let nextDelay = 15000;
     try {
       const data = await getV2Status();
+      const countsOk = data.countsAvailable !== false;
       setStatus({
-        queued: typeof data.queued === 'number' ? data.queued : null,
-        processing: typeof data.processing === 'number' ? data.processing : null,
+        queued: countsOk && typeof data.queued === 'number' ? data.queued : null,
+        processing: countsOk && typeof data.processing === 'number' ? data.processing : null,
         operational: data.supplierReachable !== false,
         accepting: data.accepting !== false,
       });
@@ -34,10 +35,14 @@ export function useV2Status(enabled: boolean) {
         (data.queued || 0) + (data.processing || 0) > 0 &&
         document.visibilityState === 'visible'
       ) {
-        nextDelay = 2000;
+        nextDelay = 10000;
       }
     } catch {
-      // keep last known status
+      setStatus((prev) => ({
+        ...prev,
+        queued: null,
+        processing: null,
+      }));
     }
     return nextDelay;
   }, [enabled]);

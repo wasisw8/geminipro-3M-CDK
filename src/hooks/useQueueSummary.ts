@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { ApiError, getQueue, type QueueSnapshot } from '../api/gemini3m';
+import { getMaintenance, type MaintenanceInfo, type QueueSnapshot } from '../api/gemini3m';
 
 const SESSION_CDK_KEY = 'g3m_session_cdk';
 
@@ -9,9 +9,12 @@ export interface QueueState {
   updatedAt: number | null;
   status: 'idle' | 'live' | 'offline';
   hasSessionCdk: boolean;
+  maintenance: MaintenanceInfo;
 }
 
-export function useQueueSummary() {
+const DEFAULT_MAINTENANCE: MaintenanceInfo = { enabled: false, reason: '' };
+
+export function useQueueSummary(enabled = true) {
   const [sessionCdk, setSessionCdk] = useState<string>(() => {
     try {
       return sessionStorage.getItem(SESSION_CDK_KEY) || '';
@@ -26,30 +29,37 @@ export function useQueueSummary() {
     updatedAt: null,
     status: 'idle',
     hasSessionCdk: Boolean(sessionCdk),
+    maintenance: DEFAULT_MAINTENANCE,
   });
 
   const timerRef = useRef<number | null>(null);
 
-  const registerSessionCdk = useCallback((cdk: string, snapshot?: QueueSnapshot) => {
-    const clean = cdk.trim();
-    if (clean) {
-      setSessionCdk(clean);
-      try {
-        sessionStorage.setItem(SESSION_CDK_KEY, clean);
-      } catch {
-        // ignore
+  const registerSessionCdk = useCallback(
+    (cdk: string, snapshot?: QueueSnapshot, maintenance?: MaintenanceInfo) => {
+      const clean = cdk.trim();
+      if (clean) {
+        setSessionCdk(clean);
+        try {
+          sessionStorage.setItem(SESSION_CDK_KEY, clean);
+        } catch {
+          // ignore
+        }
       }
-    }
-    if (snapshot) {
-      setQueue({
-        queued: snapshot.queued,
-        subscribing: snapshot.subscribing,
-        updatedAt: snapshot.updated_at,
-        status: 'live',
-        hasSessionCdk: Boolean(clean || sessionCdk),
-      });
-    }
-  }, [sessionCdk]);
+      if (snapshot || maintenance) {
+        setQueue((prev) => ({
+          queued: snapshot ? snapshot.queued : prev.queued,
+          subscribing: snapshot ? snapshot.subscribing : prev.subscribing,
+          updatedAt: snapshot ? snapshot.updated_at : prev.updatedAt,
+          status: snapshot ? 'live' : prev.status,
+          hasSessionCdk: Boolean(clean || prev.hasSessionCdk),
+          maintenance: maintenance
+            ? { enabled: Boolean(maintenance.enabled), reason: String(maintenance.reason || '') }
+            : prev.maintenance,
+        }));
+      }
+    },
+    []
+  );
 
   const clearSessionCdk = useCallback(() => {
     setSessionCdk('');
@@ -60,55 +70,67 @@ export function useQueueSummary() {
     }
     setQueue((prev) => ({
       ...prev,
-      status: prev.queued !== null ? 'offline' : 'idle',
       hasSessionCdk: false,
     }));
   }, []);
 
+  const reportMaintenance = useCallback((reason?: string) => {
+    setQueue((prev) => ({
+      ...prev,
+      maintenance: {
+        enabled: true,
+        reason: reason !== undefined ? reason : prev.maintenance.reason,
+      },
+    }));
+  }, []);
+
   const refreshQueue = useCallback(async () => {
-    if (!sessionCdk) return;
     if (document.hidden) return;
     try {
-      const res = await getQueue(sessionCdk);
-      setQueue({
-        queued: res.queue.queued,
-        subscribing: res.queue.subscribing,
-        updatedAt: res.queue.updated_at,
+      const res = await getMaintenance();
+      setQueue((prev) => ({
+        queued: res.queue?.queued ?? prev.queued,
+        subscribing: res.queue?.subscribing ?? prev.subscribing,
+        updatedAt: res.queue?.updated_at ?? prev.updatedAt,
         status: 'live',
-        hasSessionCdk: true,
-      });
-    } catch (err) {
-      if (err instanceof ApiError && (err.httpStatus === 401 || err.httpStatus === 403)) {
-        clearSessionCdk();
-        return;
-      }
+        hasSessionCdk: Boolean(sessionCdk || prev.hasSessionCdk),
+        maintenance: {
+          enabled: Boolean(res.maintenance?.enabled),
+          reason: String(res.maintenance?.reason || ''),
+        },
+      }));
+    } catch {
       setQueue((prev) => ({
         ...prev,
         status: 'offline',
-        hasSessionCdk: Boolean(sessionCdk),
+        hasSessionCdk: Boolean(sessionCdk || prev.hasSessionCdk),
       }));
     }
-  }, [sessionCdk, clearSessionCdk]);
+  }, [sessionCdk]);
 
   useEffect(() => {
-    if (!sessionCdk) return;
-    refreshQueue();
-    timerRef.current = window.setInterval(refreshQueue, 15000);
+    if (!enabled) return;
+    void refreshQueue();
+    timerRef.current = window.setInterval(() => {
+      void refreshQueue();
+    }, 15000);
 
     const onVisibility = () => {
-      if (!document.hidden) refreshQueue();
+      if (!document.hidden) void refreshQueue();
     };
     document.addEventListener('visibilitychange', onVisibility);
     return () => {
       if (timerRef.current) window.clearInterval(timerRef.current);
       document.removeEventListener('visibilitychange', onVisibility);
     };
-  }, [sessionCdk, refreshQueue]);
+  }, [enabled, refreshQueue]);
 
   return {
     queue,
+    maintenance: queue.maintenance,
     registerSessionCdk,
     clearSessionCdk,
     refreshQueue,
+    reportMaintenance,
   };
 }

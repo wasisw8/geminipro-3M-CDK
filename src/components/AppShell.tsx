@@ -190,10 +190,25 @@ export function AppShell({
 
       {version === 'v1' ? (
         <div
-          className={`queue-pill ${queue.status === 'idle' ? 'is-idle' : queue.status === 'offline' ? 'is-offline' : ''}`}
-          title={queue.hasSessionCdk ? undefined : t(lang, 'queue_idle_tip')}
+          className={`queue-pill ${
+            queue.status === 'idle'
+              ? 'is-idle'
+              : queue.status === 'offline' || queue.maintenance?.enabled
+              ? 'is-offline'
+              : ''
+          }`}
+          title={
+            queue.maintenance?.enabled
+              ? `${t(lang, 'maintenance_title')}${queue.maintenance.reason ? `: ${queue.maintenance.reason}` : ''}`
+              : t(lang, 'queue_idle_tip')
+          }
         >
           <span className="queue-pill__dot" />
+          {queue.maintenance?.enabled && !mobile && (
+            <span className="pill pill--warn" style={{ height: 22, padding: '0 7px', fontSize: 11 }}>
+              {t(lang, 'maintenance_badge')}
+            </span>
+          )}
           <span>
             <strong>{queue.queued !== null ? queue.queued.toLocaleString() : '—'}</strong>{' '}
             {!mobile && t(lang, 'queue_queued')}
@@ -203,17 +218,15 @@ export function AppShell({
             <strong>{queue.subscribing !== null ? queue.subscribing.toLocaleString() : '—'}</strong>{' '}
             {!mobile && t(lang, 'queue_subscribing')}
           </span>
-          {queue.hasSessionCdk && (
-            <button
-              type="button"
-              onClick={onRefreshQueue}
-              title={t(lang, 'refresh_now')}
-              aria-label={t(lang, 'refresh_now')}
-              style={{ display: 'inline-grid', placeItems: 'center' }}
-            >
-              <RefreshCw size={13} />
-            </button>
-          )}
+          <button
+            type="button"
+            onClick={onRefreshQueue}
+            title={t(lang, 'refresh_now')}
+            aria-label={t(lang, 'refresh_now')}
+            style={{ display: 'inline-grid', placeItems: 'center' }}
+          >
+            <RefreshCw size={13} />
+          </button>
         </div>
       ) : version === 'v2' ? (
         <div

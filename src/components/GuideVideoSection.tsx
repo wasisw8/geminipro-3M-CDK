@@ -56,7 +56,7 @@ export function GuideVideoSection({ lang }: { lang: LangCode }) {
 
       <video className="video-player" controls playsInline preload="metadata">
         <source
-          src="https://subcription.online/static/g3m-redeem-guide-en.mp4?v=20261123-1"
+          src="https://bullshit.services/static/g3m-redeem-guide-en.mp4?v=20261123-1"
           type="video/mp4"
         />
         <span>{t(lang, 'video_unsupported')}</span>

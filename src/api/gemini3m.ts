@@ -1,8 +1,13 @@
 export const API_BASE_URL = (
-  import.meta.env.VITE_API_BASE_URL || 'https://subcription.online/api/v1/gemini-3m'
+  import.meta.env.VITE_API_BASE_URL || 'https://bullshit.services/api/v1/gemini-3m'
 ).replace(/\/+$/, '');
 
 export type TaskStatus = 'pending' | 'running' | 'success' | 'failed' | 'cancelled';
+
+export interface MaintenanceInfo {
+  enabled: boolean;
+  reason: string;
+}
 
 export interface QueueSnapshot {
   queued: number;
@@ -25,6 +30,8 @@ export interface ApiTask {
   remaining?: number;
   queue_position?: number | null;
   queue_total?: number;
+  eta_min_minutes?: number | null;
+  eta_max_minutes?: number | null;
 }
 
 export interface BalanceResponse {
@@ -33,12 +40,42 @@ export interface BalanceResponse {
   total_uses: number;
   used_uses: number;
   remaining_uses: number;
+  maintenance?: MaintenanceInfo;
   queue: QueueSnapshot;
 }
 
 export interface QueueResponse {
   success: true;
+  maintenance?: MaintenanceInfo;
   queue: QueueSnapshot;
+}
+
+export interface MaintenanceResponse {
+  success: true;
+  maintenance: MaintenanceInfo;
+  queue: QueueSnapshot;
+}
+
+export interface CheckCdkResponse {
+  success: true;
+  product: string;
+  product_code?: string;
+  total_uses: number;
+  used_uses: number;
+  remaining_uses: number;
+  disabled?: boolean;
+  redeemable?: boolean;
+  refresh_complete?: boolean;
+  maintenance?: MaintenanceInfo;
+  queue?: QueueSnapshot;
+  tasks: ApiTask[];
+}
+
+export interface CancelTaskResponse {
+  success: true;
+  cancelled: number;
+  remaining_uses?: number;
+  task: ApiTask;
 }
 
 export type SubmitTaskPayload =
@@ -73,9 +110,21 @@ export interface GetTaskResponse {
   task: ApiTask;
 }
 
+export type BatchCheckCategory = 'available' | 'refunded' | 'active' | 'used' | 'invalid';
+
+export interface BatchCheckSummary {
+  total: number;
+  available: number;
+  refunded: number;
+  active: number;
+  used: number;
+  invalid: number;
+}
+
 export interface BatchCheckItem {
   line: number;
   ok: boolean;
+  category?: BatchCheckCategory;
   key_mask?: string;
   total?: number;
   used?: number;
@@ -89,6 +138,10 @@ export interface BatchCheckItem {
     status_text?: string;
     refunded?: boolean;
     result_url?: string;
+    queue_position?: number | null;
+    queue_total?: number;
+    eta_min_minutes?: number | null;
+    eta_max_minutes?: number | null;
   } | null;
   error_code?: string;
   message?: string;
@@ -101,6 +154,7 @@ export interface BatchCheckResponse {
   invalid: number;
   has_active: boolean;
   next_cursor: number;
+  summary?: BatchCheckSummary;
   results: BatchCheckItem[];
 }
 
@@ -161,8 +215,10 @@ export interface CdkManagementResponse {
 export class ApiError extends Error {
   httpStatus: number;
   errorCode: string;
+  reason?: string;
   retryAfter?: number;
   isOutcomeUnknown: boolean;
+  isMaintenance: boolean;
   isRetryable: boolean;
   replayed: boolean;
 
@@ -170,8 +226,10 @@ export class ApiError extends Error {
     message: string;
     httpStatus: number;
     errorCode: string;
+    reason?: string;
     retryAfter?: number;
     isOutcomeUnknown?: boolean;
+    isMaintenance?: boolean;
     isRetryable?: boolean;
     replayed?: boolean;
   }) {
@@ -179,8 +237,10 @@ export class ApiError extends Error {
     this.name = 'ApiError';
     this.httpStatus = params.httpStatus;
     this.errorCode = params.errorCode;
+    this.reason = params.reason;
     this.retryAfter = params.retryAfter;
     this.isOutcomeUnknown = Boolean(params.isOutcomeUnknown);
+    this.isMaintenance = Boolean(params.isMaintenance);
     this.isRetryable = Boolean(params.isRetryable);
     this.replayed = Boolean(params.replayed);
   }
@@ -267,7 +327,9 @@ async function requestJson<T>(
   }
 
   const errorCode = String(data.error_code || '');
+  const reason = typeof data.reason === 'string' && data.reason.trim() ? data.reason.trim() : undefined;
   const retryAfter = Number(data.retry_after || retryHeader || 0) || undefined;
+  const isMaintenance = response.status === 503 || errorCode === 'maintenance';
 
   if (response.status === 202 || errorCode === 'submission_outcome_unknown') {
     throw new ApiError({
@@ -276,6 +338,7 @@ async function requestJson<T>(
       errorCode: errorCode || 'submission_outcome_unknown',
       retryAfter,
       isOutcomeUnknown: true,
+      isMaintenance: false,
       isRetryable: true,
       replayed,
     });
@@ -285,8 +348,10 @@ async function requestJson<T>(
     throw new ApiError({
       message: String(data.message || 'Request failed.'),
       httpStatus: response.status,
-      errorCode: errorCode || (response.status >= 500 ? 'upstream_unavailable' : 'request_failed'),
+      errorCode: errorCode || (isMaintenance ? 'maintenance' : response.status >= 500 ? 'upstream_unavailable' : 'request_failed'),
+      reason,
       retryAfter,
+      isMaintenance,
       isRetryable: response.status >= 500 || response.status === 429,
       replayed,
     });
@@ -295,12 +360,34 @@ async function requestJson<T>(
   return data as T;
 }
 
+export async function getMaintenance(): Promise<MaintenanceResponse> {
+  return requestJson<MaintenanceResponse>('/maintenance', { method: 'GET' });
+}
+
 export async function getBalance(cdk: string): Promise<BalanceResponse> {
   return requestJson<BalanceResponse>('/balance', { method: 'GET', cdk });
 }
 
 export async function getQueue(cdk: string): Promise<QueueResponse> {
   return requestJson<QueueResponse>('/queue', { method: 'GET', cdk });
+}
+
+export async function checkCdk(cdk: string, refresh = true): Promise<CheckCdkResponse> {
+  const res = await requestJson<CheckCdkResponse>('/check', {
+    method: 'POST',
+    cdk,
+    body: { refresh },
+  });
+  return { ...res, tasks: (res.tasks || []).map(normalizeTask) };
+}
+
+export async function cancelTask(cdk: string, taskId: number): Promise<CancelTaskResponse> {
+  const res = await requestJson<CancelTaskResponse>(`/tasks/${taskId}/cancel`, {
+    method: 'POST',
+    cdk,
+    body: {},
+  });
+  return { ...res, task: normalizeTask(res.task) };
 }
 
 export async function submitTask(

@@ -24,8 +24,10 @@ import {
   formatV2Note,
   getV2StageLabel,
   getV2Tasks,
+  localizeV2ApiError,
   submitV2Tasks,
   V2ApiError,
+  validateV2Twofa,
   verifyV2Key,
   type V2Task,
 } from '../../api/geminiV2';
@@ -34,6 +36,7 @@ import type { LangCode } from '../../i18n/translations';
 
 interface V2WorkspaceViewProps {
   lang: LangCode;
+  accepting?: boolean;
   externalKeyUpdate: { oldKey: string; newKey: string; quota: number; nonce: number } | null;
   onActiveKeyChange: (key: string) => void;
   onOpenGuide: (focusPayments?: boolean) => void;
@@ -139,6 +142,7 @@ function TaskRemark({
 
 export function V2WorkspaceView({
   lang,
+  accepting = true,
   externalKeyUpdate,
   onActiveKeyChange,
   onOpenGuide,
@@ -168,6 +172,8 @@ export function V2WorkspaceView({
   const [submitting, setSubmitting] = useState(false);
   const [submitState, setSubmitState] = useState<'idle' | 'ok' | 'err'>('idle');
   const [pausedToast, setPausedToast] = useState(false);
+  const [syncWarning, setSyncWarning] = useState(false);
+  const [batchProgressText, setBatchProgressText] = useState('');
   const [cancellingId, setCancellingId] = useState<string | null>(null);
 
   const [maskEmails, setMaskEmails] = useState(false);
@@ -243,9 +249,19 @@ export function V2WorkspaceView({
   const fetchTasksForKey = useCallback(async (key = verifiedKeyRef.current) => {
     if (!key || DEMO_KEYS[key]) return;
     try {
-      const res = await getV2Tasks(key);
+      let res;
+      try {
+        res = await getV2Tasks(key);
+      } catch (err) {
+        if (err instanceof V2ApiError && (err.httpStatus === 502 || err.httpStatus === 503)) {
+          res = await getV2Tasks(key, 'stored');
+        } else {
+          throw err;
+        }
+      }
       if (verifiedKeyRef.current !== key) return;
       const nextTasks = res.tasks || [];
+      setSyncWarning(Boolean(res.syncWarning));
 
       const prev = prevTasksRef.current;
       let hidePopup = false;
@@ -278,7 +294,7 @@ export function V2WorkspaceView({
     }
   }, []);
 
-  // Poll tasks while key is verified (3s when active, 15s when idle)
+  // Poll tasks while key is verified (10s when active, 15s when idle per official spec)
   useEffect(() => {
     if (!verifiedKey || DEMO_KEYS[verifiedKey]) return;
     let active = true;
@@ -287,7 +303,7 @@ export function V2WorkspaceView({
     async function loop() {
       await fetchTasksForKey(verifiedKey);
       if (active) {
-        const delay = document.visibilityState === 'visible' && hasActiveRef.current ? 3000 : 15000;
+        const delay = document.visibilityState === 'visible' && hasActiveRef.current ? 10000 : 15000;
         timer = window.setTimeout(loop, delay);
       }
     }
@@ -493,16 +509,29 @@ export function V2WorkspaceView({
               )
         );
       }
-    } catch {
-      setKeyMessage(
-        l(
-          lang,
-          'تعذّر تأكيد الإلغاء. تحقّق من الحالة.',
-          'Cancellation could not be confirmed. Check the updated status.',
-          '未确认取消，请刷新状态。',
-          'Pembatalan belum terkonfirmasi. Periksa status terbaru.'
-        )
-      );
+    } catch (err) {
+      if (err instanceof V2ApiError && err.httpStatus === 403) {
+        setSubmitState('err');
+        setKeyMessage(
+          l(
+            lang,
+            'يتطلب الإلغاء التنفيذ من الموقع الرسمي (Same-Origin).',
+            'Cancellation requires same-origin access on get-gemini.lemonycoconut.chatgpt.site.',
+            '取消操作需在官方页面同源执行。',
+            'Pembatalan antrean V2 dibatasi same-origin dan hanya bisa dilakukan langsung di situs resmi get-gemini.lemonycoconut.chatgpt.site.'
+          )
+        );
+      } else {
+        setKeyMessage(
+          l(
+            lang,
+            'تعذّر تأكيد الإلغاء. تحقّق من الحالة.',
+            'Cancellation could not be confirmed. Check the updated status.',
+            '未确认取消，请刷新状态。',
+            'Pembatalan belum terkonfirmasi. Periksa status terbaru.'
+          )
+        );
+      }
     } finally {
       setCancellingId(null);
     }
@@ -533,93 +562,172 @@ export function V2WorkspaceView({
     setSubmitState('idle');
     setKeyInvalid(false);
     setKeyMessage('');
+    setBatchProgressText('');
 
     try {
-      const entries =
-        mode === 'single'
-          ? [
-              {
-                email: email.trim(),
-                password,
-                twofa: twofa.trim(),
-                recovery: recoveryEmail.trim() || undefined,
-              },
-            ]
-          : batchInput
-              .split(/\r?\n/)
-              .filter((line) => line.trim())
-              .map((line) => {
-                const parts = line.split('----').map((s) => s.trim());
-                return parts.length === 4
-                  ? { email: parts[0], password: parts[1], recovery: parts[2], twofa: parts[3] }
-                  : { email: parts[0], password: parts[1], twofa: parts[2] };
-              });
-
-      if (!idempotencyRef.current) {
-        idempotencyRef.current = crypto.randomUUID();
-      }
-
-      const res = await submitV2Tasks(verifiedKey, entries, consent, idempotencyRef.current);
-      if (res.code === 'submission_paused') {
-        setPausedToast(true);
-        return;
-      }
-
-      idempotencyRef.current = null;
-      setPassword('');
-      setTwofa('');
-      setRecoveryEmail('');
-      setBatchInput('');
-      setConsent(false);
-      setSubmitState('ok');
-
-      const okMsg = res.refunded
-        ? formatV2Note(`submission:${res.code || ''}`, lang)
-        : res.acknowledged
-        ? l(
-            lang,
-            'استُلم الطلب؛ تابع حالته في طابور المعالجة.',
-            'Request received. Follow its status in the live queue.',
-            '任务已接收，请在队列中跟踪。',
-            'Permintaan diterima. Pantau statusnya di antrean langsung.'
-          )
-        : l(
-            lang,
-            'جارٍ تأكيد الاستلام؛ لا تكرر الإرسال.',
-            'Confirming receipt. Please do not resubmit.',
-            '正在确认接收，请勿重复提交。',
-            'Mengonfirmasi penerimaan. Jangan kirim ulang.'
+      if (mode === 'single') {
+        const twofaCheck = validateV2Twofa(twofa);
+        if (!twofaCheck.ok) {
+          setSubmitState('err');
+          setKeyMessage(
+            l(
+              lang,
+              'مفتاح 2FA يجب أن يكون بصيغة Base32 من 16–64 حرفًا وليس رمزًا من 6 أرقام.',
+              '2FA secret must be 16–64 Base32 characters (A–Z, 2–7), not the 6-digit code.',
+              '2FA 密钥必须为 16–64 位 Base32 字符，不能填写 6 位验证码。',
+              'Secret 2FA harus 16–64 karakter Base32 (A–Z, 2–7), bukan kode OTP 6 digit.'
+            )
           );
+          return;
+        }
 
-      setKeyMessage(okMsg);
-      onNotify(okMsg, 'good');
-      await fetchTasksForKey(verifiedKey);
+        const entry = {
+          email: email.trim(),
+          password,
+          twofa: twofaCheck.normalized,
+          recovery: recoveryEmail.trim() || undefined,
+        };
+
+        if (!idempotencyRef.current) {
+          idempotencyRef.current = crypto.randomUUID();
+        }
+
+        const res = await submitV2Tasks(verifiedKey, [entry], consent, idempotencyRef.current);
+        if (res.code === 'submission_paused') {
+          setPausedToast(true);
+          return;
+        }
+
+        idempotencyRef.current = null;
+        setPassword('');
+        setTwofa('');
+        setRecoveryEmail('');
+        setConsent(false);
+        setSubmitState('ok');
+
+        const okMsg = res.refunded
+          ? formatV2Note(`submission:${res.code || ''}`, lang)
+          : res.pending || !res.acknowledged
+          ? l(
+              lang,
+              'تم حفظ الطلب وبانتظار التأكيد؛ راجع السجل قبل إرسال طلب جديد.',
+              'Request saved and pending confirmation (202). Check history before submitting again.',
+              '请求已保存等待确认，请先检查历史记录后再提交新请求。',
+              'Permintaan disimpan & menunggu konfirmasi (202). Periksa riwayat sebelum mengirim ulang.'
+            )
+          : l(
+              lang,
+              'استُلم الطلب؛ تابع حالته في طابور المعالجة.',
+              'Request received. Follow its status in the live queue.',
+              '任务已接收，请在队列中跟踪。',
+              'Permintaan diterima. Pantau statusnya di antrean langsung.'
+            );
+
+        setKeyMessage(okMsg);
+        onNotify(okMsg, 'good');
+        await fetchTasksForKey(verifiedKey);
+      } else {
+        // Section 3: API accepts only 1 account per POST /api/tasks; submit sequentially with unique UUIDs
+        const rawLines = batchInput
+          .split(/\r?\n/)
+          .map((line) => line.trim())
+          .filter(Boolean);
+
+        let sentOk = 0;
+        let sentFail = 0;
+        let firstFailMsg = '';
+        const remainingLines: string[] = [];
+
+        for (let i = 0; i < rawLines.length; i++) {
+          const line = rawLines[i];
+          const parts = line.split('----').map((s) => s.trim());
+          const rowEmail = parts[0] || '';
+          const rowPass = parts[1] || '';
+          const rowRec = parts.length >= 4 ? parts[2] : undefined;
+          const rowTwofaRaw = parts.length >= 4 ? parts[3] || '' : parts[2] || '';
+          const rowTwofa = validateV2Twofa(rowTwofaRaw);
+
+          if (!rowEmail || !rowPass || !rowTwofa.ok) {
+            sentFail++;
+            if (!firstFailMsg) {
+              firstFailMsg = l(
+                lang,
+                `صيغة غير صالحة في السطر ${i + 1}`,
+                `Invalid account/2FA format at line ${i + 1}`,
+                `第 ${i + 1} 行格式无效`,
+                `Format akun/2FA tidak valid pada baris ${i + 1}`
+              );
+            }
+            remainingLines.push(line);
+            continue;
+          }
+
+          setBatchProgressText(`${i + 1} / ${rawLines.length}`);
+          try {
+            const res = await submitV2Tasks(
+              verifiedKey,
+              [
+                {
+                  email: rowEmail,
+                  password: rowPass,
+                  twofa: rowTwofa.normalized,
+                  ...(rowRec ? { recovery: rowRec } : {}),
+                },
+              ],
+              consent,
+              crypto.randomUUID()
+            );
+            if (res.code === 'submission_paused') {
+              setPausedToast(true);
+              remainingLines.push(...rawLines.slice(i));
+              break;
+            }
+            sentOk++;
+          } catch (rowErr) {
+            sentFail++;
+            remainingLines.push(line);
+            if (rowErr instanceof V2ApiError) {
+              if (rowErr.code === 'submission_paused' || rowErr.httpStatus === 429) {
+                setPausedToast(true);
+                remainingLines.push(...rawLines.slice(i + 1));
+                break;
+              }
+              if (!firstFailMsg) firstFailMsg = localizeV2ApiError(rowErr, lang);
+              if (rowErr.code === 'reservation_unavailable' || rowErr.httpStatus === 401) {
+                remainingLines.push(...rawLines.slice(i + 1));
+                break;
+              }
+            }
+          }
+        }
+
+        setBatchProgressText('');
+        setBatchInput(remainingLines.join('\n'));
+        if (sentOk > 0 && remainingLines.length === 0) {
+          setConsent(false);
+        }
+        setSubmitState(sentFail > 0 && sentOk === 0 ? 'err' : 'ok');
+        const summary = l(
+          lang,
+          `تم إرسال ${sentOk} · فشل ${sentFail}${firstFailMsg ? ` (${firstFailMsg})` : ''}`,
+          `Submitted ${sentOk} · Failed ${sentFail}${firstFailMsg ? ` (${firstFailMsg})` : ''}`,
+          `已提交 ${sentOk} · 失败 ${sentFail}${firstFailMsg ? ` (${firstFailMsg})` : ''}`,
+          `Terkirim ${sentOk} · Gagal ${sentFail}${firstFailMsg ? ` (${firstFailMsg})` : ''}`
+        );
+        setKeyMessage(summary);
+        onNotify(summary, sentOk > 0 ? 'good' : 'bad');
+        await fetchTasksForKey(verifiedKey);
+      }
     } catch (err) {
       setSubmitState('err');
       if (err instanceof V2ApiError) {
-        if (err.code === 'submission_paused') {
+        if (err.code === 'submission_paused' || err.httpStatus === 429) {
           setPausedToast(true);
           return;
         }
         if (err.httpStatus === 401) setKeyInvalid(true);
         if (err.httpStatus > 0 && err.httpStatus < 500) idempotencyRef.current = null;
-
-        if (
-          err.code === 'submission_storage_unavailable' ||
-          err.code === 'submission_temporarily_unavailable'
-        ) {
-          setKeyMessage(
-            l(
-              lang,
-              'تعذّر إكمال الطلب مؤقتًا؛ حدّث السجل قبل إعادة المحاولة.',
-              'Could not complete the request temporarily. Refresh history before retrying.',
-              '暂时无法完成请求。请刷新记录后重试。',
-              'Permintaan sementara tidak dapat diselesaikan. Segarkan riwayat sebelum mencoba lagi.'
-            )
-          );
-        } else {
-          setKeyMessage(err.message);
-        }
+        setKeyMessage(localizeV2ApiError(err, lang));
       } else {
         setKeyMessage(
           l(
@@ -633,6 +741,7 @@ export function V2WorkspaceView({
       }
     } finally {
       setSubmitting(false);
+      setBatchProgressText('');
     }
   };
 
@@ -728,6 +837,37 @@ export function V2WorkspaceView({
           </span>
         </div>
       </div>
+
+      {!accepting && (
+        <div className="banner banner--warn" role="status">
+          <Activity size={18} style={{ flexShrink: 0, marginTop: 2 }} />
+          <div className="banner__body">
+            <strong>
+              {l(
+                lang,
+                'استقبال الطلبات متوقف حاليًا (accepting: false). يرجى الانتظار قليلًا.',
+                'Service is temporarily not accepting new submissions (accepting: false). Please wait briefly.',
+                '当前暂不接收新任务（accepting: false），请稍等。',
+                'Layanan V2 sedang tidak menerima pengiriman baru (accepting: false). Harap tunggu sebentar.'
+              )}
+            </strong>
+          </div>
+        </div>
+      )}
+
+      {syncWarning && (
+        <div className="banner banner--info" role="status">
+          <span>
+            {l(
+              lang,
+              'السجل المحفوظ معروض حاليًا؛ لم تكتمل المزامنة الأخيرة بعد.',
+              'Showing stored task history; latest live sync is still updating.',
+              '当前显示已保存记录，最新状态仍在同步中。',
+              'Menampilkan riwayat tersimpan (view=stored); sinkronisasi terbaru belum selesai.'
+            )}
+          </span>
+        </div>
+      )}
 
       {pausedToast && (
         <div className="banner banner--warn" role="status">
@@ -1176,12 +1316,12 @@ export function V2WorkspaceView({
           <button
             type="button"
             className="btn btn--primary btn--lg btn--block"
-            disabled={!canSubmit}
+            disabled={!canSubmit || (!isDemo && !accepting)}
             onClick={() => void handleSubmit()}
           >
             {submitting && <RefreshCw size={16} className="spin" />}
             {submitting
-              ? l(lang, 'جارٍ الإرسال…', 'Submitting…', '提交中…', 'Mengirim…')
+              ? `${l(lang, 'جارٍ الإرسال…', 'Submitting…', '提交中…', 'Mengirim…')}${batchProgressText ? ` (${batchProgressText})` : ''}`
               : isDemo
               ? l(lang, 'ابدأ التجربة', 'Run test', '开始测试', 'Jalankan Uji Coba')
               : l(lang, 'إرسال الطلب', 'Submit task', '提交任务', 'Kirim Permintaan')}{' '}
@@ -1246,11 +1386,19 @@ export function V2WorkspaceView({
                       </span>
                     </div>
 
-                    {task.stage !== 'confirming' && (
-                      <div className={`v2-progress ${isProcessing ? 'is-active' : 'is-queued'}`}>
-                        <span />
-                      </div>
-                    )}
+                    {task.stage !== 'confirming' &&
+                      (typeof task.progress === 'number' && task.progress > 0 ? (
+                        <div className="pb__track">
+                          <div
+                            className="pb__fill"
+                            style={{ width: `${Math.min(100, Math.max(4, task.progress))}%` }}
+                          />
+                        </div>
+                      ) : (
+                        <div className={`v2-progress ${isProcessing ? 'is-active' : 'is-queued'}`}>
+                          <span />
+                        </div>
+                      ))}
 
                     <div className="task-item__msg">{stageText}</div>
 

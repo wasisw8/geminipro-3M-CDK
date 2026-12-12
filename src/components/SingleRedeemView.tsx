@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState, type FormEvent } from 'react';
 import {
   AlertTriangle,
+  Ban,
   BookOpen,
   Check,
   Copy,
@@ -15,19 +16,20 @@ import {
 } from 'lucide-react';
 import {
   ApiError,
+  checkCdk,
   generateIdempotencyKey,
-  getBalance,
   getTask,
-  listTasks,
+  submitTask,
   type ApiTask,
-  type BalanceResponse,
+  type CheckCdkResponse,
+  type MaintenanceInfo,
   type QueueSnapshot,
   type SubmitTaskPayload,
 } from '../api/gemini3m';
-import { submitTask } from '../api/gemini3m';
 import { copyText } from '../hooks/useToast';
 import type { TrackedOrder } from '../hooks/useTrackedOrders';
 import {
+  formatEtaMinutes,
   localizeError,
   normalizedTaskErrorCode,
   publicSafeText,
@@ -37,17 +39,24 @@ import {
 import { isEightDigitCode, isValidEmail } from '../utils/batchParser';
 import { GuideCard } from './GuideCard';
 import { BUY_CDK_URL } from './AppShell';
-import { statusPillClass, TrackedTasksPanel } from './TrackedTasksPanel';
+import { statusPillClass, TrackedTasksPanel, type CancelOrderResult } from './TrackedTasksPanel';
 
 interface SingleRedeemViewProps {
   lang: LangCode;
   orders: TrackedOrder[];
   isPolling: boolean;
+  maintenance: MaintenanceInfo;
+  onMaintenanceDetected: (reason?: string) => void;
   onRefreshTracked: () => void;
   onAddOrders: (orders: TrackedOrder[]) => void;
   onRemoveOrder: (taskId: number) => void;
+  onCancelOrder: (order: TrackedOrder) => Promise<CancelOrderResult>;
   onClearDone: () => void;
-  onRegisterSessionCdk: (cdk: string, snapshot?: QueueSnapshot) => void;
+  onRegisterSessionCdk: (
+    cdk: string,
+    snapshot?: QueueSnapshot,
+    maintenance?: MaintenanceInfo
+  ) => void;
   onJumpToGuideVideo: () => void;
   onNotify: (msg: string, tone?: 'info' | 'good' | 'bad') => void;
 }
@@ -62,9 +71,12 @@ export function SingleRedeemView({
   lang,
   orders,
   isPolling,
+  maintenance,
+  onMaintenanceDetected,
   onRefreshTracked,
   onAddOrders,
   onRemoveOrder,
+  onCancelOrder,
   onClearDone,
   onRegisterSessionCdk,
   onJumpToGuideVideo,
@@ -81,7 +93,7 @@ export function SingleRedeemView({
   const [backup2, setBackup2] = useState('');
 
   const [checkingCdk, setCheckingCdk] = useState(false);
-  const [cdkInfo, setCdkInfo] = useState<BalanceResponse | null>(null);
+  const [cdkInfo, setCdkInfo] = useState<CheckCdkResponse | null>(null);
   const [cdkTasks, setCdkTasks] = useState<ApiTask[]>([]);
   const [cdkError, setCdkError] = useState('');
 
@@ -94,6 +106,7 @@ export function SingleRedeemView({
     cdk: string;
     task: ApiTask;
   } | null>(null);
+  const [cancellingActive, setCancellingActive] = useState(false);
   const [copiedUrl, setCopiedUrl] = useState(false);
   const [guideHighlight, setGuideHighlight] = useState(false);
 
@@ -120,6 +133,14 @@ export function SingleRedeemView({
     latestActiveTracked?.queue_position ?? activeOrder?.task.queue_position ?? null;
   const effectiveQueueTotal =
     latestActiveTracked?.queue_total ?? activeOrder?.task.queue_total ?? 0;
+  const effectiveEtaMin =
+    latestActiveTracked?.eta_min_minutes ?? activeOrder?.task.eta_min_minutes ?? null;
+  const effectiveEtaMax =
+    latestActiveTracked?.eta_max_minutes ?? activeOrder?.task.eta_max_minutes ?? null;
+  const effectiveEtaText =
+    effectiveActiveStatus === 'pending' || effectiveActiveStatus === 'running'
+      ? formatEtaMinutes(lang, effectiveEtaMin, effectiveEtaMax)
+      : '';
 
   useEffect(() => {
     return () => {
@@ -157,10 +178,10 @@ export function SingleRedeemView({
     setCheckingCdk(true);
     setCdkError('');
     try {
-      const [bal, list] = await Promise.all([getBalance(clean), listTasks(clean, 50)]);
-      setCdkInfo(bal);
-      setCdkTasks(list.tasks || []);
-      onRegisterSessionCdk(clean, bal.queue);
+      const res = await checkCdk(clean, true);
+      setCdkInfo(res);
+      setCdkTasks(res.tasks || []);
+      onRegisterSessionCdk(clean, res.queue, res.maintenance);
     } catch (err) {
       setCdkInfo(null);
       setCdkTasks([]);
@@ -220,6 +241,8 @@ export function SingleRedeemView({
           result_url: resultUrl,
           queue_position: task.queue_position ?? null,
           queue_total: Number(task.queue_total ?? 0),
+          eta_min_minutes: task.eta_min_minutes ?? null,
+          eta_max_minutes: task.eta_max_minutes ?? null,
           source: 'single',
           created_at: Date.now(),
         },
@@ -231,16 +254,23 @@ export function SingleRedeemView({
       );
     } catch (err) {
       if (err instanceof ApiError) {
-        if (err.isOutcomeUnknown || (err.httpStatus >= 500 && err.httpStatus !== 501)) {
-          keepForRetry = true;
-          setPendingRetry({ cdk: submitCdk, payload, idempotencyKey });
-        } else {
+        if (err.isMaintenance) {
+          onMaintenanceDetected(err.reason);
           setPendingRetry(null);
-        }
-        const msg = localizeError(lang, err.errorCode, err.message);
-        setSubmitError(err.retryAfter ? `${msg} (${err.retryAfter}s)` : msg);
-        if (err.errorCode === 'quota_exhausted' || err.errorCode === 'cdk_disabled') {
-          void runCheckCdk(submitCdk);
+          const msg = localizeError(lang, 'maintenance', err.message);
+          setSubmitError(err.reason ? `${msg} (${err.reason})` : msg);
+        } else {
+          if (err.isOutcomeUnknown || (err.httpStatus >= 500 && err.httpStatus !== 501)) {
+            keepForRetry = true;
+            setPendingRetry({ cdk: submitCdk, payload, idempotencyKey });
+          } else {
+            setPendingRetry(null);
+          }
+          const msg = localizeError(lang, err.errorCode, err.message);
+          setSubmitError(err.retryAfter ? `${msg} (${err.retryAfter}s)` : msg);
+          if (err.errorCode === 'quota_exhausted' || err.errorCode === 'cdk_disabled') {
+            void runCheckCdk(submitCdk);
+          }
         }
       } else {
         setSubmitError(localizeError(lang, 'network_error'));
@@ -327,6 +357,55 @@ export function SingleRedeemView({
     setDuplicateNotice(false);
     setPendingRetry(null);
     window.setTimeout(() => cdkInputRef.current?.focus(), 100);
+  };
+
+  const handleCancelActive = async () => {
+    if (!activeOrder || maintenance.enabled || cancellingActive) return;
+    if (!window.confirm(t(lang, 'cancel_task_confirm'))) return;
+    const orderTarget: TrackedOrder = latestActiveTracked || {
+      cdk: activeOrder.cdk,
+      task_id: activeOrder.task.task_id,
+      email: activeOrder.task.email,
+      status: effectiveActiveStatus || 'pending',
+      remaining: effectiveRemaining,
+      refunded: Boolean(activeOrder.task.refunded),
+      message: '',
+      result_url: effectiveResultUrl,
+      queue_position: effectiveQueuePos,
+      queue_total: effectiveQueueTotal,
+      source: 'single',
+      created_at: Date.now(),
+    };
+    setCancellingActive(true);
+    try {
+      const res = await onCancelOrder(orderTarget);
+      if (res.ok) {
+        setActiveOrder((prev) =>
+          prev
+            ? {
+                ...prev,
+                task: {
+                  ...prev.task,
+                  status: 'cancelled',
+                  refunded: true,
+                  queue_position: null,
+                  queue_total: 0,
+                  eta_min_minutes: null,
+                  eta_max_minutes: null,
+                },
+              }
+            : prev
+        );
+        onNotify(t(lang, 'task_cancelled_ok'), 'good');
+      } else {
+        if (res.isMaintenance) {
+          onMaintenanceDetected(res.reason);
+        }
+        onNotify(res.error || t(lang, 'task_not_cancelable'), 'bad');
+      }
+    } finally {
+      setCancellingActive(false);
+    }
   };
 
   const handleCopyActiveUrl = async () => {
@@ -457,10 +536,22 @@ export function SingleRedeemView({
             )}
 
             {cdkInfo && (
-              <div className="banner banner--good" aria-live="polite">
+              <div
+                className={`banner ${cdkInfo.disabled || cdkInfo.redeemable === false ? 'banner--warn' : 'banner--good'}`}
+                aria-live="polite"
+              >
                 <div className="banner__body">
-                  <strong>
-                    {t(lang, 'valid_cdk')} · {t(lang, 'product_gemini_3m')}
+                  <strong style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+                    <span>
+                      {t(lang, 'valid_cdk')} · {t(lang, 'product_gemini_3m')}
+                      {cdkInfo.product_code ? ` (${cdkInfo.product_code})` : ''}
+                    </span>
+                    {cdkInfo.disabled && (
+                      <span className="pill pill--bad">{t(lang, 'cdk_disabled_badge')}</span>
+                    )}
+                    {!cdkInfo.disabled && cdkInfo.redeemable === false && (
+                      <span className="pill pill--warn">{t(lang, 'cdk_not_redeemable_badge')}</span>
+                    )}
                   </strong>
                   <span>
                     {t(lang, 'remaining_uses')}:{' '}
@@ -469,6 +560,11 @@ export function SingleRedeemView({
                     </strong>{' '}
                     {t(lang, 'uses_unit')} ({t(lang, 'used_uses')}: {cdkInfo.used_uses})
                   </span>
+                  {cdkInfo.refresh_complete === false && (
+                    <span style={{ fontSize: 'var(--fs-xs)', opacity: 0.9 }}>
+                      {t(lang, 'refresh_incomplete_notice')}
+                    </span>
+                  )}
                 </div>
               </div>
             )}
@@ -497,6 +593,10 @@ export function SingleRedeemView({
                         : task.status === 'running'
                         ? t(lang, 'msg_processing')
                         : localizeError(lang, code || task.error_code, publicSafeText(task.status_text || task.message));
+                    const taskEta =
+                      task.status === 'pending' || task.status === 'running'
+                        ? formatEtaMinutes(lang, task.eta_min_minutes, task.eta_max_minutes)
+                        : '';
                     return (
                       <div key={task.task_id} className="task-item" style={{ padding: 10 }}>
                         <div className="task-item__head">
@@ -508,6 +608,21 @@ export function SingleRedeemView({
                           </span>
                         </div>
                         <div className="task-item__msg">{msg}</div>
+                        {((task.status === 'pending' && task.queue_position && task.queue_position > 0) || taskEta) && (
+                          <div className="task-item__meta">
+                            {task.status === 'pending' && task.queue_position && task.queue_position > 0 && (
+                              <span>
+                                {t(lang, 'queue_pos_label')}: <strong>#{task.queue_position}</strong> /{' '}
+                                {task.queue_total ?? 0}
+                              </span>
+                            )}
+                            {taskEta && (
+                              <span>
+                                {t(lang, 'eta_label')}: <strong>{taskEta}</strong>
+                              </span>
+                            )}
+                          </div>
+                        )}
                       </div>
                     );
                   })}
@@ -711,10 +826,14 @@ export function SingleRedeemView({
             <button
               type="submit"
               className="btn btn--primary btn--lg btn--block"
-              disabled={submitting}
+              disabled={submitting || maintenance.enabled}
             >
               {submitting ? <RefreshCw size={18} className="spin" /> : <Zap size={18} />}
-              {submitting ? t(lang, 'busy_sending') : t(lang, 'start_redeem_btn')}
+              {maintenance.enabled
+                ? t(lang, 'maintenance_badge')
+                : submitting
+                ? t(lang, 'busy_sending')
+                : t(lang, 'start_redeem_btn')}
             </button>
 
             <div className="banner banner--info">
@@ -767,11 +886,17 @@ export function SingleRedeemView({
               <div className="kpi kpi--sky">
                 <div className="kpi__label">{t(lang, 'task_id_label')}</div>
                 <div className="kpi__value mono">#{activeOrder.task.task_id}</div>
-                {effectiveActiveStatus === 'pending' && effectiveQueuePos && (
+                {(effectiveActiveStatus === 'pending' && effectiveQueuePos) || effectiveEtaText ? (
                   <div className="kpi__sub">
-                    {t(lang, 'queue_pos_label')}: #{effectiveQueuePos} / {effectiveQueueTotal}
+                    {effectiveActiveStatus === 'pending' && effectiveQueuePos ? (
+                      <>
+                        {t(lang, 'queue_pos_label')}: #{effectiveQueuePos} / {effectiveQueueTotal}
+                      </>
+                    ) : null}
+                    {effectiveActiveStatus === 'pending' && effectiveQueuePos && effectiveEtaText ? ' · ' : ''}
+                    {effectiveEtaText ? `${t(lang, 'eta_label')}: ${effectiveEtaText}` : null}
                   </div>
-                )}
+                ) : null}
               </div>
               <div className="kpi kpi--moss">
                 <div className="kpi__label">{t(lang, 'remaining_uses')}</div>
@@ -814,6 +939,23 @@ export function SingleRedeemView({
               </div>
             )}
 
+            {effectiveActiveStatus === 'pending' && (
+              <button
+                type="button"
+                className="btn btn--block"
+                style={{ marginBottom: 8 }}
+                onClick={() => void handleCancelActive()}
+                disabled={cancellingActive || maintenance.enabled}
+              >
+                {cancellingActive ? (
+                  <RefreshCw size={15} className="spin" />
+                ) : (
+                  <Ban size={15} />
+                )}
+                {cancellingActive ? t(lang, 'cancelling_task') : t(lang, 'cancel_task_btn')}
+              </button>
+            )}
+
             {['success', 'failed', 'cancelled'].includes(effectiveActiveStatus || '') && (
               <button
                 type="button"
@@ -833,8 +975,11 @@ export function SingleRedeemView({
           lang={lang}
           orders={orders}
           isPolling={isPolling}
+          maintenance={maintenance}
           onRefresh={onRefreshTracked}
           onRemove={onRemoveOrder}
+          onCancelOrder={onCancelOrder}
+          onMaintenanceDetected={onMaintenanceDetected}
           onClearDone={onClearDone}
           onRedeemAnother={handleRedeemAnother}
           onNotify={onNotify}

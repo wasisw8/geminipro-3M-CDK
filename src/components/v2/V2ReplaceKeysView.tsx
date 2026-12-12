@@ -140,17 +140,30 @@ export function V2ReplaceKeysView({
       }
       setPassword('');
     } catch (err) {
-      if (err instanceof V2ApiError && err.httpStatus === 403 && err.code === 'reseller_password_required') {
-        if (batch.position === 0) batchRef.current = null;
-        setPassword('');
+      if (err instanceof V2ApiError && err.httpStatus === 403) {
+        if (err.code === 'reseller_password_required') {
+          if (batch.position === 0) batchRef.current = null;
+          setPassword('');
+          setFeedback({
+            tone: 'bad',
+            text: l(
+              lang,
+              'أدخل كلمة مرور الموزّع الصحيحة.',
+              'The reseller password is missing or incorrect.',
+              '请输入正确的经销商密码。',
+              'Password reseller salah atau kosong.'
+            ),
+          });
+          return;
+        }
         setFeedback({
           tone: 'bad',
           text: l(
             lang,
-            'أدخل كلمة مرور الموزّع الصحيحة.',
-            'The reseller password is missing or incorrect.',
-            '请输入正确的经销商密码。',
-            'Password reseller salah atau kosong.'
+            'تغيير المفاتيح يتطلب الوصول من الموقع الرسمي (Same-Origin): https://get-gemini.lemonycoconut.chatgpt.site/',
+            'Key replacement requires same-origin access on https://get-gemini.lemonycoconut.chatgpt.site/',
+            '更换密钥需要在官方页面同源访问：https://get-gemini.lemonycoconut.chatgpt.site/',
+            'Penggantian key V2 dibatasi same-origin dan hanya diizinkan langsung di https://get-gemini.lemonycoconut.chatgpt.site/'
           ),
         });
         return;

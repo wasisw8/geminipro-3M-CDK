@@ -1,4 +1,10 @@
-const ALLOWED_PATHS = new Set(['/status', '/key', '/tasks', '/key/batch-replace']);
+const ALLOWED_PATHS = new Set([
+  '/status',
+  '/key',
+  '/tasks',
+  '/key/replace',
+  '/key/batch-replace',
+]);
 
 interface CfContext {
   request: Request;
@@ -22,6 +28,10 @@ export async function onRequest(context: CfContext): Promise<Response> {
     });
   }
 
+  const reqUrl = new URL(request.url);
+  const query =
+    apiPath === '/tasks' && reqUrl.searchParams.get('view') === 'stored' ? '?view=stored' : '';
+
   const headers = new Headers();
   headers.set('Accept', 'application/json');
   for (const name of ['X-Access-Key', 'Idempotency-Key', 'X-Replacement-Password', 'Content-Type']) {
@@ -38,7 +48,10 @@ export async function onRequest(context: CfContext): Promise<Response> {
     init.body = await request.text();
   }
 
-  const upstream = await fetch(`https://get-gemini.lemonycoconut.chatgpt.site/api${apiPath}`, init);
+  const upstream = await fetch(
+    `https://get-gemini.lemonycoconut.chatgpt.site/api${apiPath}${query}`,
+    init
+  );
   const bodyText = await upstream.text();
 
   return new Response(bodyText, {

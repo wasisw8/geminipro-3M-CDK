@@ -8,7 +8,7 @@ if ($method === 'OPTIONS') {
     exit;
 }
 
-$allowedPaths = ['/status', '/key', '/tasks', '/key/batch-replace'];
+$allowedPaths = ['/status', '/key', '/tasks', '/key/replace', '/key/batch-replace'];
 $path = isset($_GET['path']) ? (string)$_GET['path'] : '';
 
 if (!in_array($path, $allowedPaths, true)) {
@@ -82,7 +82,12 @@ foreach ($canonicalNames as $lowerName => $headerName) {
     }
 }
 
-$upstreamUrl = 'https://get-gemini.lemonycoconut.chatgpt.site/api' . $path;
+$query = '';
+if ($path === '/tasks' && isset($_GET['view']) && $_GET['view'] === 'stored') {
+    $query = '?view=stored';
+}
+
+$upstreamUrl = 'https://get-gemini.lemonycoconut.chatgpt.site/api' . $path . $query;
 $ch = curl_init($upstreamUrl);
 
 curl_setopt($ch, CURLOPT_RETURNTRANSFER, true);

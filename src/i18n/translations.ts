@@ -51,8 +51,29 @@ const baseEn: TranslationDict = {
   hero_guide_sub: 'Follow these requirements and walkthrough video before submitting accounts.',
   queue_queued: 'queued',
   queue_subscribing: 'subscribing',
-  queue_idle_tip: 'Verify any CDK to load live shared queue counts',
+  queue_idle_tip: 'Live shared V1 queue status',
   queue_offline: 'Queue offline',
+  maintenance_title: 'V1 Service Under Maintenance',
+  maintenance_desc: 'New task submissions, cancellations, and CDK transformations are temporarily paused.',
+  maintenance_readonly_note: 'Read-only Check CDK and task status remain available.',
+  maintenance_badge: 'Maintenance',
+  cancel_task_btn: 'Cancel',
+  cancel_task_confirm: 'Cancel this pending task and refund 1 use back to the CDK?',
+  cancelling_task: 'Cancelling…',
+  task_cancelled_ok: 'Task cancelled and 1 use refunded.',
+  eta_label: 'Est. Wait',
+  eta_range: '~{min}–{max} min',
+  eta_single: '~{min} min',
+  refresh_incomplete_notice: 'Fresh task status is temporarily incomplete; retrying automatically in a few seconds.',
+  cdk_disabled_badge: 'Disabled',
+  cdk_not_redeemable_badge: 'Not Redeemable',
+  cat_all: 'All',
+  cat_available: 'Available',
+  cat_refunded: 'Refunded',
+  cat_active: 'Active',
+  cat_used: 'Used',
+  cat_invalid: 'Invalid',
+  col_category: 'Category',
   appearance_btn: 'Appearance',
   appearance_theme: 'Theme',
   appearance_light: 'Light',
@@ -259,8 +280,29 @@ const baseId: TranslationDict = {
   hero_guide_sub: 'Ikuti seluruh persyaratan akun dan video panduan sebelum melakukan redeem.',
   queue_queued: 'antre',
   queue_subscribing: 'diproses',
-  queue_idle_tip: 'Cek CDK terlebih dahulu untuk memuat jumlah antrean live',
+  queue_idle_tip: 'Status antrean publik V1',
   queue_offline: 'Antrean offline',
+  maintenance_title: 'Layanan V1 Sedang Pemeliharaan',
+  maintenance_desc: 'Pengiriman tugas baru, pembatalan, dan alat CDK dijeda sementara.',
+  maintenance_readonly_note: 'Fitur baca saja (Cek CDK & status tugas) tetap dapat digunakan.',
+  maintenance_badge: 'Pemeliharaan',
+  cancel_task_btn: 'Batalkan',
+  cancel_task_confirm: 'Batalkan tugas pending ini dan kembalikan 1 kuota ke CDK?',
+  cancelling_task: 'Membatalkan…',
+  task_cancelled_ok: 'Tugas dibatalkan dan 1 kuota dikembalikan.',
+  eta_label: 'Estimasi',
+  eta_range: '~{min}–{max} menit',
+  eta_single: '~{min} menit',
+  refresh_incomplete_notice: 'Pembaruan status terbaru sementara belum lengkap; mencoba ulang otomatis beberapa detik lagi.',
+  cdk_disabled_badge: 'Dinonaktifkan',
+  cdk_not_redeemable_badge: 'Tidak Bisa Redeem',
+  cat_all: 'Semua',
+  cat_available: 'Tersedia',
+  cat_refunded: 'Refund',
+  cat_active: 'Aktif',
+  cat_used: 'Terpakai',
+  cat_invalid: 'Tidak Valid',
+  col_category: 'Kategori',
   appearance_btn: 'Tampilan',
   appearance_theme: 'Tema',
   appearance_light: 'Terang',
@@ -585,6 +627,23 @@ export function t(lang: LangCode, key: string, vars?: Record<string, string | nu
   return text;
 }
 
+export function formatEtaMinutes(
+  lang: LangCode,
+  min?: number | null,
+  max?: number | null
+): string {
+  const validMin = typeof min === 'number' && Number.isFinite(min) && min > 0 ? Math.round(min) : null;
+  const validMax = typeof max === 'number' && Number.isFinite(max) && max > 0 ? Math.round(max) : null;
+  if (validMin !== null && validMax !== null && validMax > validMin) {
+    return t(lang, 'eta_range', { min: validMin, max: validMax });
+  }
+  const single = validMin ?? validMax;
+  if (single !== null) {
+    return t(lang, 'eta_single', { min: single });
+  }
+  return '';
+}
+
 const errorMessagesEn: Record<string, string> = {
   account_not_found: 'Google account not found. Check the email.',
   wrong_password: 'Incorrect email or password.',
@@ -648,6 +707,15 @@ const errorMessagesEn: Record<string, string> = {
   too_many_accounts: 'Maximum 200 items allowed per request.',
   batch_count_mismatch: 'CDK and account line counts do not match.',
   invalid_account_lines: 'One or more account lines have invalid format.',
+  maintenance: 'Service is temporarily under maintenance. Read-only checks remain available.',
+  '2fa_option_unavailable_need_backup': 'Authenticator verification is unavailable for this account. Switch to two 8-digit backup codes and retry.',
+  '2fa_option_unavailable_need_totp': 'Backup code verification is unavailable for this account. Switch to Authenticator (2FA secret) and retry.',
+  '2fa_option_unavailable': 'Neither Authenticator nor backup-code verification is currently available on this account.',
+  parental_supervision: 'This account is under parental supervision (Family Link) and is not eligible.',
+  payment_risk_blocked: 'Google blocked the payment step due to risk control. Try another account.',
+  system_channel_error: 'System channel error occurred during processing. Quota is refunded automatically; please retry later.',
+  cannot_cancel_in_queue: 'This task has already entered the active processing queue and can no longer be cancelled.',
+  task_not_cancelable: 'This task can no longer be cancelled.',
 };
 
 const errorMessagesId: Record<string, string> = {
@@ -713,6 +781,15 @@ const errorMessagesId: Record<string, string> = {
   too_many_accounts: 'Maksimal 200 item per permintaan.',
   batch_count_mismatch: 'Jumlah baris CDK dan akun tidak cocok.',
   invalid_account_lines: 'Satu atau beberapa baris akun memiliki format yang salah.',
+  maintenance: 'Layanan sedang dalam pemeliharaan sementara. Cek CDK & status tetap dapat digunakan.',
+  '2fa_option_unavailable_need_backup': 'Opsi verifikasi Authenticator tidak tersedia pada akun ini. Gunakan dua kode cadangan 8 digit lalu kirim ulang.',
+  '2fa_option_unavailable_need_totp': 'Opsi verifikasi kode cadangan tidak tersedia pada akun ini. Gunakan Authenticator (2FA secret) lalu kirim ulang.',
+  '2fa_option_unavailable': 'Baik Authenticator maupun kode cadangan saat ini tidak tersedia pada akun ini.',
+  parental_supervision: 'Akun ini berada di bawah pengawasan orang tua (Family Link) sehingga tidak memenuhi syarat.',
+  payment_risk_blocked: 'Google memblokir proses pembayaran karena kontrol risiko. Gunakan akun lain.',
+  system_channel_error: 'Terjadi gangguan saluran sistem saat pemrosesan. Kuota dikembalikan otomatis; silakan coba lagi nanti.',
+  cannot_cancel_in_queue: 'Tugas ini sudah masuk antrean pemrosesan aktif dan tidak dapat dibatalkan lagi.',
+  task_not_cancelable: 'Tugas ini sudah tidak dapat dibatalkan.',
 };
 
 export function publicSafeText(value: unknown, fallback = ''): string {

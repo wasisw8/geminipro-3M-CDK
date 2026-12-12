@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react';
+import { AlertTriangle, RefreshCw } from 'lucide-react';
 import {
   AppShell,
   type NavView,
@@ -25,7 +26,7 @@ import { useToast } from './hooks/useToast';
 import { useTrackedOrders } from './hooks/useTrackedOrders';
 import { useV2Status } from './hooks/useV2Status';
 import { useV3Status } from './hooks/useV3Status';
-import { LANG_OPTIONS, type LangCode } from './i18n/translations';
+import { LANG_OPTIONS, t, type LangCode } from './i18n/translations';
 
 const LANG_STORAGE_KEY = 'g3m_portal_language';
 const VERSION_STORAGE_KEY = 'g3m_portal_version';
@@ -81,9 +82,18 @@ export function App() {
   const [lang, setLang] = useState<LangCode>(getInitialLang);
 
   const { appearance, setTheme, setSurface, setDensity } = useAppearance();
-  const { queue, registerSessionCdk, refreshQueue } = useQueueSummary();
-  const { orders, activeCount, isPolling, addOrders, removeOrder, clearCompleted, pollNow } =
-    useTrackedOrders(lang);
+  const { queue, maintenance, registerSessionCdk, refreshQueue, reportMaintenance } =
+    useQueueSummary(version === 'v1');
+  const {
+    orders,
+    activeCount,
+    isPolling,
+    addOrders,
+    removeOrder,
+    clearCompleted,
+    cancelTrackedOrder,
+    pollNow,
+  } = useTrackedOrders(lang);
   const { v2Status, refreshV2Status } = useV2Status(version === 'v2');
   const { v3Status, loading: v3StatusLoading, refreshV3Status } = useV3Status(version === 'v3');
   const { toasts, pushToast } = useToast();
@@ -146,15 +156,43 @@ export function App() {
       >
         {version === 'v1' ? (
           <>
+            {maintenance.enabled && (
+              <div className="banner banner--warn" role="alert" style={{ marginBottom: 16 }}>
+                <AlertTriangle size={18} style={{ flexShrink: 0, marginTop: 2 }} />
+                <div className="banner__body">
+                  <strong>
+                    {t(lang, 'maintenance_title')}
+                    {maintenance.reason ? ` — ${maintenance.reason}` : ''}
+                  </strong>
+                  <span>
+                    {t(lang, 'maintenance_desc')} {t(lang, 'maintenance_readonly_note')}
+                  </span>
+                </div>
+                <div className="banner__actions">
+                  <button
+                    type="button"
+                    className="btn btn--sm"
+                    onClick={() => void refreshQueue()}
+                  >
+                    <RefreshCw size={13} />
+                    {t(lang, 'refresh_now')}
+                  </button>
+                </div>
+              </div>
+            )}
+
             {view === 'redeem' && (
               <>
                 <SingleRedeemView
                   lang={lang}
                   orders={orders}
                   isPolling={isPolling}
+                  maintenance={maintenance}
+                  onMaintenanceDetected={reportMaintenance}
                   onRefreshTracked={() => void pollNow()}
                   onAddOrders={addOrders}
                   onRemoveOrder={removeOrder}
+                  onCancelOrder={cancelTrackedOrder}
                   onClearDone={clearCompleted}
                   onRegisterSessionCdk={registerSessionCdk}
                   onJumpToGuideVideo={jumpToVideo}
@@ -169,8 +207,11 @@ export function App() {
                 lang={lang}
                 orders={orders}
                 isPolling={isPolling}
+                maintenance={maintenance}
+                onMaintenanceDetected={reportMaintenance}
                 onRefreshTracked={() => void pollNow()}
                 onAddOrders={addOrders}
+                onCancelOrder={cancelTrackedOrder}
                 onNotify={pushToast}
               />
             )}
@@ -178,12 +219,21 @@ export function App() {
             {view === 'check' && (
               <CheckCdkView
                 lang={lang}
+                maintenance={maintenance}
+                onMaintenanceDetected={reportMaintenance}
                 onRegisterSessionCdk={registerSessionCdk}
                 onNotify={pushToast}
               />
             )}
 
-            {view === 'tools' && <KeyToolsView lang={lang} onNotify={pushToast} />}
+            {view === 'tools' && (
+              <KeyToolsView
+                lang={lang}
+                maintenance={maintenance}
+                onMaintenanceDetected={reportMaintenance}
+                onNotify={pushToast}
+              />
+            )}
 
             {view === 'guide' && (
               <div className="stack">
@@ -197,6 +247,7 @@ export function App() {
             {v2View === 'v2-workspace' && (
               <V2WorkspaceView
                 lang={lang}
+                accepting={v2Status.accepting}
                 externalKeyUpdate={v2KeyUpdate}
                 onActiveKeyChange={setV2ActiveKey}
                 onOpenGuide={(focusPayments = false) => {

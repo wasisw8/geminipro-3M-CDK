@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { ApiError, batchStatus, normalizeStatus, type TaskStatus } from '../api/gemini3m';
+import { ApiError, batchStatus, cancelTask, normalizeStatus, type TaskStatus } from '../api/gemini3m';
 import { localizeError, normalizedTaskErrorCode, publicSafeText, t, type LangCode } from '../i18n/translations';
 
 export interface TrackedOrder {
@@ -14,6 +14,8 @@ export interface TrackedOrder {
   result_url: string;
   queue_position: number | null;
   queue_total: number;
+  eta_min_minutes?: number | null;
+  eta_max_minutes?: number | null;
   source: 'single' | 'batch';
   batch_id?: number;
   line?: number;
@@ -124,6 +126,8 @@ export function useTrackedOrders(lang: LangCode) {
             result_url: resultUrl,
             queue_position: updated.queue_position ?? null,
             queue_total: Number(updated.queue_total ?? 0),
+            eta_min_minutes: updated.eta_min_minutes ?? null,
+            eta_max_minutes: updated.eta_max_minutes ?? null,
             message: formatTaskMessage(nextStatus, updated),
           };
         })
@@ -186,6 +190,52 @@ export function useTrackedOrders(lang: LangCode) {
     );
   }, []);
 
+  const cancelTrackedOrder = useCallback(
+    async (
+      order: TrackedOrder
+    ): Promise<{ ok: boolean; error?: string; isMaintenance?: boolean; reason?: string }> => {
+      try {
+        const res = await cancelTask(order.cdk, order.task_id);
+        const cancelledTask = res.task;
+        const remaining = res.remaining_uses ?? cancelledTask?.remaining_uses ?? order.remaining;
+        setOrders((prev) =>
+          prev.map((item) =>
+            item.task_id === order.task_id
+              ? {
+                  ...item,
+                  status: 'cancelled',
+                  refunded: Boolean(cancelledTask?.refunded ?? true),
+                  remaining,
+                  queue_position: null,
+                  queue_total: 0,
+                  eta_min_minutes: null,
+                  eta_max_minutes: null,
+                  error_code: cancelledTask?.error_code || 'cancelled',
+                  message: localizeError(lang, 'cancelled'),
+                }
+              : item
+          )
+        );
+        return { ok: true };
+      } catch (err) {
+        if (err instanceof ApiError) {
+          if (err.httpStatus === 409) {
+            void pollNow();
+          }
+          const msg = localizeError(lang, err.errorCode, err.message);
+          return {
+            ok: false,
+            error: err.isMaintenance && err.reason ? `${msg} (${err.reason})` : msg,
+            isMaintenance: err.isMaintenance,
+            reason: err.reason,
+          };
+        }
+        return { ok: false, error: localizeError(lang, 'network_error') };
+      }
+    },
+    [lang, pollNow]
+  );
+
   return {
     orders,
     activeCount,
@@ -193,6 +243,7 @@ export function useTrackedOrders(lang: LangCode) {
     addOrders,
     removeOrder,
     clearCompleted,
+    cancelTrackedOrder,
     pollNow,
   };
 }

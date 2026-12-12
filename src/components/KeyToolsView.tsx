@@ -16,6 +16,7 @@ import {
   replaceCdk,
   splitCdk,
   type CdkManagementResponse,
+  type MaintenanceInfo,
 } from '../api/gemini3m';
 import { copyText } from '../hooks/useToast';
 import { localizeError, t, type LangCode } from '../i18n/translations';
@@ -23,10 +24,17 @@ import { splitNonEmptyLines } from '../utils/batchParser';
 
 interface KeyToolsViewProps {
   lang: LangCode;
+  maintenance: MaintenanceInfo;
+  onMaintenanceDetected: (reason?: string) => void;
   onNotify: (msg: string, tone?: 'info' | 'good' | 'bad') => void;
 }
 
-export function KeyToolsView({ lang, onNotify }: KeyToolsViewProps) {
+export function KeyToolsView({
+  lang,
+  maintenance,
+  onMaintenanceDetected,
+  onNotify,
+}: KeyToolsViewProps) {
   const [toolMode, setToolMode] = useState<'replace' | 'merge' | 'split'>('replace');
 
   // Replace state
@@ -101,7 +109,11 @@ export function KeyToolsView({ lang, onNotify }: KeyToolsViewProps) {
       onNotify(t(lang, 'tools_result_title'), 'good');
     } catch (err) {
       if (err instanceof ApiError) {
-        setErrorMsg(localizeError(lang, err.errorCode, err.message));
+        if (err.isMaintenance) {
+          onMaintenanceDetected(err.reason);
+        }
+        const msg = localizeError(lang, err.errorCode, err.message);
+        setErrorMsg(err.reason ? `${msg} (${err.reason})` : msg);
       } else {
         setErrorMsg(localizeError(lang, 'network_error'));
       }
@@ -126,7 +138,11 @@ export function KeyToolsView({ lang, onNotify }: KeyToolsViewProps) {
       onNotify(t(lang, 'tools_result_title'), 'good');
     } catch (err) {
       if (err instanceof ApiError) {
-        setErrorMsg(localizeError(lang, err.errorCode, err.message));
+        if (err.isMaintenance) {
+          onMaintenanceDetected(err.reason);
+        }
+        const msg = localizeError(lang, err.errorCode, err.message);
+        setErrorMsg(err.reason ? `${msg} (${err.reason})` : msg);
       } else {
         setErrorMsg(localizeError(lang, 'network_error'));
       }
@@ -163,7 +179,11 @@ export function KeyToolsView({ lang, onNotify }: KeyToolsViewProps) {
       onNotify(t(lang, 'tools_result_title'), 'good');
     } catch (err) {
       if (err instanceof ApiError) {
-        setErrorMsg(localizeError(lang, err.errorCode, err.message));
+        if (err.isMaintenance) {
+          onMaintenanceDetected(err.reason);
+        }
+        const msg = localizeError(lang, err.errorCode, err.message);
+        setErrorMsg(err.reason ? `${msg} (${err.reason})` : msg);
       } else {
         setErrorMsg(localizeError(lang, 'network_error'));
       }
@@ -296,10 +316,10 @@ export function KeyToolsView({ lang, onNotify }: KeyToolsViewProps) {
             <button
               type="submit"
               className="btn btn--primary btn--lg btn--block"
-              disabled={loading}
+              disabled={loading || maintenance.enabled}
             >
               {loading ? <RefreshCw size={17} className="spin" /> : <RefreshCw size={17} />}
-              {t(lang, 'tools_replace_btn')}
+              {maintenance.enabled ? t(lang, 'maintenance_badge') : t(lang, 'tools_replace_btn')}
             </button>
           </form>
         )}
@@ -325,10 +345,10 @@ export function KeyToolsView({ lang, onNotify }: KeyToolsViewProps) {
             <button
               type="submit"
               className="btn btn--primary btn--lg btn--block"
-              disabled={loading}
+              disabled={loading || maintenance.enabled}
             >
               {loading ? <RefreshCw size={17} className="spin" /> : <GitMerge size={17} />}
-              {t(lang, 'tools_merge_btn')}
+              {maintenance.enabled ? t(lang, 'maintenance_badge') : t(lang, 'tools_merge_btn')}
             </button>
           </form>
         )}
@@ -410,10 +430,10 @@ export function KeyToolsView({ lang, onNotify }: KeyToolsViewProps) {
             <button
               type="submit"
               className="btn btn--primary btn--lg btn--block"
-              disabled={loading}
+              disabled={loading || maintenance.enabled}
             >
               {loading ? <RefreshCw size={17} className="spin" /> : <Scissors size={17} />}
-              {t(lang, 'tools_split_btn')}
+              {maintenance.enabled ? t(lang, 'maintenance_badge') : t(lang, 'tools_split_btn')}
             </button>
           </form>
         )}

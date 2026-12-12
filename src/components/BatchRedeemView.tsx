@@ -1,6 +1,7 @@
 import { useMemo, useState, type FormEvent } from 'react';
 import {
   AlertTriangle,
+  Ban,
   CheckCircle2,
   Eye,
   KeyRound,
@@ -16,18 +17,22 @@ import {
   generateIdempotencyKey,
   submitBatchTasks,
   type BatchTaskEntry,
+  type MaintenanceInfo,
 } from '../api/gemini3m';
 import type { TrackedOrder } from '../hooks/useTrackedOrders';
-import { localizeError, t, type LangCode } from '../i18n/translations';
+import { formatEtaMinutes, localizeError, t, type LangCode } from '../i18n/translations';
 import { validateBatchInputs } from '../utils/batchParser';
-import { statusPillClass } from './TrackedTasksPanel';
+import { statusPillClass, type CancelOrderResult } from './TrackedTasksPanel';
 
 interface BatchRedeemViewProps {
   lang: LangCode;
   orders: TrackedOrder[];
   isPolling: boolean;
+  maintenance: MaintenanceInfo;
+  onMaintenanceDetected: (reason?: string) => void;
   onRefreshTracked: () => void;
   onAddOrders: (orders: TrackedOrder[]) => void;
+  onCancelOrder: (order: TrackedOrder) => Promise<CancelOrderResult>;
   onNotify: (msg: string, tone?: 'info' | 'good' | 'bad') => void;
 }
 
@@ -35,8 +40,11 @@ export function BatchRedeemView({
   lang,
   orders,
   isPolling,
+  maintenance,
+  onMaintenanceDetected,
   onRefreshTracked,
   onAddOrders,
+  onCancelOrder,
   onNotify,
 }: BatchRedeemViewProps) {
   const [cdksText, setCdksText] = useState('');
@@ -44,6 +52,7 @@ export function BatchRedeemView({
   const [showPreview, setShowPreview] = useState(false);
 
   const [submitting, setSubmitting] = useState(false);
+  const [cancellingId, setCancellingId] = useState<number | null>(null);
   const [submitBanner, setSubmitBanner] = useState<{
     tone: 'good' | 'bad';
     text: string;
@@ -122,17 +131,27 @@ export function BatchRedeemView({
       }
     } catch (err) {
       if (err instanceof ApiError) {
-        if (err.isOutcomeUnknown || (err.httpStatus >= 500 && err.httpStatus !== 501)) {
-          keepRetry = true;
-          setPendingRetry({ entries, idempotencyKey });
-        } else {
+        if (err.isMaintenance) {
+          onMaintenanceDetected(err.reason);
           setPendingRetry(null);
+          const msg = localizeError(lang, 'maintenance', err.message);
+          setSubmitBanner({
+            tone: 'bad',
+            text: err.reason ? `${msg} (${err.reason})` : msg,
+          });
+        } else {
+          if (err.isOutcomeUnknown || (err.httpStatus >= 500 && err.httpStatus !== 501)) {
+            keepRetry = true;
+            setPendingRetry({ entries, idempotencyKey });
+          } else {
+            setPendingRetry(null);
+          }
+          const msg = localizeError(lang, err.errorCode, err.message);
+          setSubmitBanner({
+            tone: 'bad',
+            text: err.retryAfter ? `${msg} (${err.retryAfter}s)` : msg,
+          });
         }
-        const msg = localizeError(lang, err.errorCode, err.message);
-        setSubmitBanner({
-          tone: 'bad',
-          text: err.retryAfter ? `${msg} (${err.retryAfter}s)` : msg,
-        });
       } else {
         setSubmitBanner({ tone: 'bad', text: localizeError(lang, 'network_error') });
       }
@@ -422,10 +441,14 @@ export function BatchRedeemView({
           <button
             type="submit"
             className="btn btn--primary btn--lg btn--block"
-            disabled={submitting}
+            disabled={submitting || maintenance.enabled}
           >
             {submitting ? <RefreshCw size={18} className="spin" /> : <Zap size={18} />}
-            {submitting ? t(lang, 'batch_sending') : t(lang, 'batch_submit_btn')}
+            {maintenance.enabled
+              ? t(lang, 'maintenance_badge')
+              : submitting
+              ? t(lang, 'batch_sending')
+              : t(lang, 'batch_submit_btn')}
           </button>
         </form>
       </section>
@@ -469,26 +492,75 @@ export function BatchRedeemView({
                 </tr>
               </thead>
               <tbody>
-                {batchOrders.map((order) => (
-                  <tr key={order.task_id}>
-                    <td className="mono">{order.line || '—'}</td>
-                    <td className="mono">#{order.task_id}</td>
-                    <td>{order.email || '—'}</td>
-                    <td>
-                      <span className={statusPillClass(order.status)}>
-                        {t(lang, `status_${order.status}`)}
-                      </span>
-                    </td>
-                    <td>
-                      <div>{order.message}</div>
-                      {order.refunded && (
-                        <span className="pill pill--accent pill--plain" style={{ marginTop: 4 }}>
-                          ↩ {t(lang, 'refunded_badge')}
+                {batchOrders.map((order) => {
+                  const etaText =
+                    order.status === 'pending' || order.status === 'running'
+                      ? formatEtaMinutes(lang, order.eta_min_minutes, order.eta_max_minutes)
+                      : '';
+                  const isCancelling = cancellingId === order.task_id;
+                  return (
+                    <tr key={order.task_id}>
+                      <td className="mono">{order.line || '—'}</td>
+                      <td className="mono">#{order.task_id}</td>
+                      <td>{order.email || '—'}</td>
+                      <td>
+                        <span className={statusPillClass(order.status)}>
+                          {t(lang, `status_${order.status}`)}
                         </span>
-                      )}
-                    </td>
-                  </tr>
-                ))}
+                      </td>
+                      <td>
+                        <div>{order.message}</div>
+                        <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap', marginTop: 4 }}>
+                          {order.status === 'pending' && order.queue_position && order.queue_position > 0 && (
+                            <span className="pill pill--plain mono">
+                              {t(lang, 'queue_pos_label')}: #{order.queue_position} / {order.queue_total}
+                            </span>
+                          )}
+                          {etaText && (
+                            <span className="pill pill--plain">
+                              {t(lang, 'eta_label')}: {etaText}
+                            </span>
+                          )}
+                          {order.refunded && (
+                            <span className="pill pill--accent pill--plain">
+                              ↩ {t(lang, 'refunded_badge')}
+                            </span>
+                          )}
+                          {order.status === 'pending' && (
+                            <button
+                              type="button"
+                              className="btn btn--sm"
+                              disabled={isCancelling || maintenance.enabled}
+                              onClick={async () => {
+                                if (maintenance.enabled || isCancelling) return;
+                                if (!window.confirm(t(lang, 'cancel_task_confirm'))) return;
+                                setCancellingId(order.task_id);
+                                try {
+                                  const res = await onCancelOrder(order);
+                                  if (res.ok) {
+                                    onNotify(t(lang, 'task_cancelled_ok'), 'good');
+                                  } else {
+                                    if (res.isMaintenance) onMaintenanceDetected(res.reason);
+                                    onNotify(res.error || t(lang, 'task_not_cancelable'), 'bad');
+                                  }
+                                } finally {
+                                  setCancellingId((curr) => (curr === order.task_id ? null : curr));
+                                }
+                              }}
+                            >
+                              {isCancelling ? (
+                                <RefreshCw size={12} className="spin" />
+                              ) : (
+                                <Ban size={12} />
+                              )}
+                              {isCancelling ? t(lang, 'cancelling_task') : t(lang, 'cancel_task_btn')}
+                            </button>
+                          )}
+                        </div>
+                      </td>
+                    </tr>
+                  );
+                })}
               </tbody>
             </table>
           </div>

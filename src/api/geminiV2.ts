@@ -30,16 +30,23 @@ export interface V2Task {
   email: string;
   status: V2TaskStatus;
   stage?: string;
+  progress?: number;
   queuePosition?: number | null;
+  steps?: unknown[];
   note?: string | null;
   createdAt: string;
-  startedAt?: string;
-  completedAt?: string;
+  startedAt?: string | null;
+  completedAt?: string | null;
 }
 
 export interface V2TasksResponse {
   quota: number;
   tasks: V2Task[];
+  syncWarning?: boolean;
+  counts?: {
+    queued: number;
+    processing: number;
+  };
 }
 
 export interface V2SubmitEntry {
@@ -50,10 +57,17 @@ export interface V2SubmitEntry {
 }
 
 export interface V2SubmitResponse {
+  ids?: string[];
+  accepted?: number;
   acknowledged?: boolean;
+  pending?: boolean;
   refunded?: boolean;
   code?: string;
   error?: string;
+}
+
+export interface V2SingleReplaceResponse {
+  key: string;
 }
 
 export interface V2CancelResponse {
@@ -85,26 +99,29 @@ export class V2ApiError extends Error {
   }
 }
 
+type V2ApiPath = '/status' | '/key' | '/tasks' | '/key/replace' | '/key/batch-replace';
 type TransportMode = 'rewrite' | 'php' | 'custom';
 let cachedMode: TransportMode | null = null;
 
-function buildUrl(path: '/status' | '/key' | '/tasks' | '/key/batch-replace', mode: TransportMode): string {
+function buildUrl(path: V2ApiPath, mode: TransportMode, query = ''): string {
   const custom = (import.meta.env.VITE_V2_API_BASE_URL || '').trim().replace(/\/+$/, '');
   if (mode === 'custom' && custom) {
-    return `${custom}${path}`;
+    return `${custom}${path}${query}`;
   }
   if (mode === 'php') {
-    return `./api-v2.php?path=${encodeURIComponent(path)}`;
+    const cleanQuery = query.startsWith('?') ? `&${query.slice(1)}` : query;
+    return `./api-v2.php?path=${encodeURIComponent(path)}${cleanQuery}`;
   }
-  return `./api-v2${path}`;
+  return `./api-v2${path}${query}`;
 }
 
 async function fetchWithMode(
-  path: '/status' | '/key' | '/tasks' | '/key/batch-replace',
+  path: V2ApiPath,
   mode: TransportMode,
-  init: RequestInit
+  init: RequestInit,
+  query = ''
 ): Promise<{ response: Response; data: Record<string, unknown> }> {
-  const response = await fetch(buildUrl(path, mode), {
+  const response = await fetch(buildUrl(path, mode, query), {
     ...init,
     cache: 'no-store',
     signal: init.signal ?? AbortSignal.timeout(30000),
@@ -150,18 +167,19 @@ function throwApiError(response: Response, data: Record<string, unknown>): never
 }
 
 async function requestV2<T>(
-  path: '/status' | '/key' | '/tasks' | '/key/batch-replace',
-  init: RequestInit = {}
+  path: V2ApiPath,
+  init: RequestInit = {},
+  query = ''
 ): Promise<T> {
   const custom = (import.meta.env.VITE_V2_API_BASE_URL || '').trim();
   if (custom) {
-    const { response, data } = await fetchWithMode(path, 'custom', init);
+    const { response, data } = await fetchWithMode(path, 'custom', init, query);
     if (!response.ok) throwApiError(response, data);
     return data as T;
   }
 
   if (import.meta.env.DEV) {
-    const { response, data } = await fetchWithMode(path, 'rewrite', init);
+    const { response, data } = await fetchWithMode(path, 'rewrite', init, query);
     if (!response.ok) throwApiError(response, data);
     return data as T;
   }
@@ -172,7 +190,7 @@ async function requestV2<T>(
   let lastProxyErr: V2ApiError | null = null;
   for (const mode of order) {
     try {
-      const { response, data } = await fetchWithMode(path, mode, init);
+      const { response, data } = await fetchWithMode(path, mode, init, query);
       cachedMode = mode;
       if (!response.ok) throwApiError(response, data);
       return data as T;
@@ -206,11 +224,15 @@ export async function verifyV2Key(accessKey: string): Promise<V2KeyResponse> {
   });
 }
 
-export async function getV2Tasks(accessKey: string): Promise<V2TasksResponse> {
-  return requestV2<V2TasksResponse>('/tasks', {
-    method: 'GET',
-    headers: { 'X-Access-Key': accessKey.trim().toUpperCase() },
-  });
+export async function getV2Tasks(accessKey: string, view?: 'stored'): Promise<V2TasksResponse> {
+  return requestV2<V2TasksResponse>(
+    '/tasks',
+    {
+      method: 'GET',
+      headers: { 'X-Access-Key': accessKey.trim().toUpperCase() },
+    },
+    view === 'stored' ? '?view=stored' : ''
+  );
 }
 
 export async function submitV2Tasks(
@@ -241,6 +263,21 @@ export async function cancelV2Task(accessKey: string, taskId: string): Promise<V
   });
 }
 
+export async function replaceSingleV2Key(
+  accessKey: string,
+  password: string
+): Promise<V2SingleReplaceResponse> {
+  return requestV2<V2SingleReplaceResponse>('/key/replace', {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      'X-Access-Key': accessKey.trim().toUpperCase(),
+      'X-Replacement-Password': password,
+    },
+    body: JSON.stringify({}),
+  });
+}
+
 export async function batchReplaceV2Keys(
   password: string,
   keys: string[],
@@ -254,6 +291,71 @@ export async function batchReplaceV2Keys(
     },
     body: JSON.stringify({ keys, nonce }),
   });
+}
+
+export function validateV2Twofa(raw: string): { ok: true; normalized: string } | { ok: false } {
+  const clean = raw.replace(/\s+/g, '').toUpperCase();
+  if (/^\d{6}$/.test(clean) || !/^[A-Z2-7]{16,64}$/.test(clean)) {
+    return { ok: false };
+  }
+  return { ok: true, normalized: clean };
+}
+
+export function localizeV2ApiError(err: V2ApiError, lang: LangCode): string {
+  const code = err.code;
+  if (code === 'key_replaced') {
+    return pickLang(
+      lang,
+      'تم استبدال هذا المفتاح. يرجى استخدام المفتاح الجديد.',
+      'This key has been replaced. Please use the new key.',
+      '此访问密钥已被替换。请使用新密钥。',
+      'Key ini sudah diganti. Gunakan key baru.'
+    );
+  }
+  if (code === 'account_active') {
+    return pickLang(
+      lang,
+      'هذا الحساب لديه طلب نشط حاليًا.',
+      'This account already has an active task.',
+      '此账号已有活跃任务。',
+      'Akun Google ini sudah memiliki tugas aktif yang sedang diproses.'
+    );
+  }
+  if (code === 'reservation_unavailable') {
+    return pickLang(
+      lang,
+      'الحصة غير متوفرة أو تم استهلاكها.',
+      'Quota reservation unavailable.',
+      '额度不足或已被占用。',
+      'Kuota tidak mencukupi atau sedang digunakan.'
+    );
+  }
+  if (err.httpStatus === 403) {
+    return pickLang(
+      lang,
+      'العملية تتطلب الإرسال من الموقع الرسمي (Same-Origin).',
+      'This operation requires same-origin access on the official V2 portal.',
+      '此操作需要在官方页面同源访问。',
+      'Operasi ini ditolak karena pembatasan same-origin / otorisasi dari server V2.'
+    );
+  }
+  if (
+    code === 'submission_storage_unavailable' ||
+    code === 'submission_temporarily_unavailable' ||
+    code === 'key_lookup_unavailable' ||
+    code === 'queue_summary_unavailable' ||
+    err.httpStatus === 502 ||
+    err.httpStatus === 503
+  ) {
+    return pickLang(
+      lang,
+      'تعذّر إكمال الطلب مؤقتًا؛ حدّث السجل قبل إعادة المحاولة.',
+      'Temporary service/storage disruption. Refresh history before retrying.',
+      '服务或存储暂时不可用，请先刷新记录后再试。',
+      'Gangguan sementara pada layanan/penyimpanan V2. Periksa riwayat sebelum mencoba lagi.'
+    );
+  }
+  return err.message;
 }
 
 function pickLang(
